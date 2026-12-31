@@ -978,9 +978,9 @@ function resolveFlatPanelFrame(doc: ShapeDocumentSpec): {
   };
 }
 
-function convertLayerToSurfaceEntry(
+export function convertLayerToSurfaceEntry(
   layer: ShapeLayerSpec,
-  doc: ShapeDocumentSpec,
+  doc: Pick<ShapeDocumentSpec, 'materialId' | 'materialType'>,
   offsetX: number,
   offsetY: number,
   panelThicknessMm: number,

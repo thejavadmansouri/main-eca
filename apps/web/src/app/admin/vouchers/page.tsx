@@ -98,6 +98,8 @@ const SOURCE_LABELS: Record<string, string> = {
   PROJECT_PAYMENT: "دریافت وجه قرارداد پروژه",
   PROJECT_CONTRACT: "قرارداد پروژه",
   MANUAL: "سند حسابداری دستی",
+  PAYROLL_SALARY: "تسویه حقوق",
+  PAYROLL_ADVANCE: "پرداخت مساعده",
   EMPLOYEE_RECEIPT: "دریافت / پرداخت وجه پرسنلی",
 };
 

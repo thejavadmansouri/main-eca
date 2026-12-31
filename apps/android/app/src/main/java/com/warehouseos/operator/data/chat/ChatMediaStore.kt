@@ -72,7 +72,17 @@ class ChatMediaStore @Inject constructor(
         val target = File(stagedDir(), "file-${UUID.randomUUID()}$suffix")
         val ok = runCatching {
             context.contentResolver.openInputStream(sourceUri)?.use { input ->
-                FileOutputStream(target).use { output -> input.copyTo(output) }
+                FileOutputStream(target).use { output ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    var total = 0L
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        require(total <= 10L * 1024 * 1024)
+                        output.write(buffer, 0, count)
+                    }
+                }
             } ?: return null
             target.length() > 0L
         }.getOrDefault(false)

@@ -145,6 +145,7 @@ const MESSAGE_INCLUDE = {
       content: true,
       senderId: true,
       createdAt: true,
+      editedAt: true,
       attachments: true,
       sender: { select: { id: true, fullName: true } },
     },
@@ -772,7 +773,7 @@ export class NotificationsService {
     };
   }
 
-  private async assertCanAccessMessage(userId: string, messageId: string) {
+  private async assertCanAccessMessage(userId: string, messageId: string, forEdit = false) {
     const msg = await this.prisma.internalMessage.findUnique({
       where: { id: messageId },
       select: {
@@ -780,6 +781,9 @@ export class NotificationsService {
         senderId: true,
         recipientId: true,
         channelId: true,
+        content: forEdit,
+        editedAt: forEdit,
+        attachments: forEdit,
       },
     });
     if (!msg) {
@@ -823,6 +827,36 @@ export class NotificationsService {
     }
 
     throw new ForbiddenException('به این پیام دسترسی ندارید.');
+  }
+
+  async editMessage(userId: string, messageId: string, text: string, actor: Partial<ChatActor>) {
+    if (!isProjectGroupManagerRole(actor.role)) {
+      throw new ForbiddenException('فقط مدیر می‌تواند پیام را ویرایش کند.');
+    }
+    const { message } = await this.assertCanAccessMessage(userId, messageId, true);
+    if (message.senderId !== userId) {
+      throw new ForbiddenException('فقط می‌توانید پیام خودتان را ویرایش کنید.');
+    }
+    const content = text.trim();
+    if (!content && !(Array.isArray(message.attachments) && message.attachments.length)) {
+      throw new BadRequestException('پیام بدون پیوست نمی‌تواند خالی باشد.');
+    }
+    if (content === message.content) {
+      return { id: messageId, content, editedAt: message.editedAt };
+    }
+    const editedAt = new Date();
+    const result = await this.prisma.internalMessage.updateMany({
+      where: { id: messageId, senderId: userId, editedAt: message.editedAt },
+      data: { content, editedAt },
+    });
+    if (!result.count) {
+      throw new ConflictException('پیام تغییر کرده است. گفتگو را تازه کنید و دوباره تلاش کنید.');
+    }
+    await this.writeChatAudit(userId, 'CHAT_MESSAGE_EDITED', 'InternalMessage', messageId, {
+      editedAt: editedAt.toISOString(),
+    });
+    await this.emitConversationEvent(userId, message, messageId);
+    return { id: messageId, content, editedAt };
   }
 
   private async emitConversationEvent(

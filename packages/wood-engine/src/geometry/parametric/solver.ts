@@ -181,7 +181,7 @@ function getPartThicknessFromSettings(
   return { value: res.value, source: res.source };
 }
 
-function isBoxOverlap3D(
+export function isBoxOverlap3D(
   a: { xMm: number; yMm: number; zMm: number; w: number; h: number; d: number },
   b: { xMm: number; yMm: number; zMm: number; w: number; h: number; d: number },
   tolMm = 0.5,
@@ -389,10 +389,12 @@ export function solveParametricAssembly(
           ? spec.overallDimsMm.heightMm
           : fromUm(toUm(innerH) + 2 * toUm(eng)));
 
-      const zBack =
-        backCfg.mode === 'OVERLAY'
+      // Board islands have a centred worktop but the carcass may be offset.
+      const centerZ = spec.furnitureConfig?.boardThicknessMm
+        ? bottomPanel?.localTransformMm.zMm ?? topPanel?.localTransformMm.zMm ?? 0 : 0;
+      const zBack = centerZ + (backCfg.mode === 'OVERLAY'
           ? -(spec.overallDimsMm.depthMm / 2 + (backCfg.affectsOverallDepth ? backT / 2 : -backT / 2))
-          : -(spec.overallDimsMm.depthMm / 2 - (backCfg.setbackFromRearMm ?? 18) - backT / 2);
+          : -(spec.overallDimsMm.depthMm / 2 - (backCfg.setbackFromRearMm ?? 18) - backT / 2));
 
       const carcassLeftEdgeX = leftWall
         ? origLeftX - (origLeftWallKind === 'VOLUMETRIC_COLUMN' ? origLeftT : origLeftOcc) / 2
@@ -910,6 +912,8 @@ export function solveParametricAssembly(
           front?: string;
           leafCount?: number;
           drawerCount?: number;
+          roomCutStepMm?: number;
+          drawerSideGapMm?: number;
           doorOuterGapMm?: number;
           doorCenterGapMm?: number;
         }>;
@@ -953,7 +957,7 @@ export function solveParametricAssembly(
               totalSpanMm: zoneW,
               count: leafCount,
               gapsMm: horizGaps,
-              stepQuantumMm: 1,
+              stepQuantumMm: zone.roomCutStepMm ?? 1,
             });
             if (splitW.ok) {
               let leafCursor = zoneCursorX + outerGap;
@@ -981,7 +985,7 @@ export function solveParametricAssembly(
                 : 0;
           if (drawerCount > 0) {
             const boxW = Math.max(80, zoneW - 26);
-            const drFrontW = Math.max(80, zoneW - 4);
+            const drFrontW = Math.max(80, zoneW - 2 * (zone.drawerSideGapMm ?? 2));
             for (let dr = 0; dr < drawerCount; dr++) {
               const prefix = `part-zone-${zone.id}-drawer-${dr + 1}`;
               const frontP = partMap.get(`${prefix}-front`);
@@ -1425,6 +1429,37 @@ export function solveParametricAssembly(
       thicknessSource: tRes.source,
     };
   });
+
+  for (const door of solvedParts) {
+    const space = door.metadata?.boardDoorSpace as
+      {bottom:number;top:number;below?:string;above?:string} | undefined;
+    if (!space) continue;
+    const below = space.below && solvedParts.find(p=>p.partKey===space.below);
+    const above = space.above && solvedParts.find(p=>p.partKey===space.above);
+    const y = door.localTransformMm.yMm, h = door.worldBoxDimsMm.heightMm;
+    const bottom = below ? below.localTransformMm.yMm + below.worldBoxDimsMm.heightMm/2 : space.bottom;
+    const top = above ? above.localTransformMm.yMm - above.worldBoxDimsMm.heightMm/2 : space.top;
+    if ((space.below && !below) || (space.above && !above) ||
+        y-h/2 < bottom-0.001 || y+h/2 > top+0.001) {
+      issues.push({code:'INVALID_DIMENSIONS',severity:'BLOCKED',anchor:{partId:door.partId,field:'boardDoorOpening'},
+        message:'فضای درب تغییر کرده است. طبقات بالا و پایین و ارتفاع درب را بررسی کنید.'});
+    }
+  }
+
+  // A fixed shelf must continue to fit after its cabinet is rebuilt.
+  for (const shelf of solvedParts) {
+    const space = shelf.metadata?.boardShelfSpace as
+      {centerX:number;span:number;innerBase:number;ceiling:number;frontZ:number;usableDepth:number} | undefined;
+    if (!space) continue;
+    const {xMm:x,yMm:y,zMm:z} = shelf.localTransformMm;
+    const {widthMm:w,heightMm:h,depthMm:d} = shelf.worldBoxDimsMm;
+    if (Math.abs(x-space.centerX) + w/2 > space.span/2 + 0.001 ||
+        y-h/2 < space.innerBase-0.001 || y+h/2 > space.ceiling+0.001 ||
+        z+d/2 > space.frontZ+0.001 || z-d/2 < space.frontZ-space.usableDepth-0.001) {
+      issues.push({code:'INVALID_DIMENSIONS',severity:'BLOCKED',anchor:{partId:shelf.partId,field:'boardShelfFits'},
+        message: 'ابعاد یا موقعیت «' + shelf.label + '» از فضای مفید دهانه خارج می‌شود.'});
+    }
+  }
 
   // 6. Optional 3D physical collision check between independent sibling parts
   if (options?.checkCollisions) {

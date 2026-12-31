@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { boardRef } from "./piece-pair";
 import {
   createDefaultDesignLayers,
   type DesignLayer,
@@ -220,7 +221,7 @@ export function StudioOutliner({ className }: { className?: string }): React.JSX
     return p.faceId !== null && p.faceId === activeFaceId;
   };
 
-  const buildRowPartRef = (row: StudioRow): StudioPartRef => ({
+  const buildRowPartRef = (row: StudioRow): StudioPartRef => row.kind === 'FLAT_PANEL' ? boardRef(row) : ({
     rowId: row.studioRowId,
     partKey: row.studioRowId,
     partId: row.studioRowId,
@@ -277,6 +278,7 @@ export function StudioOutliner({ className }: { className?: string }): React.JSX
         return;
       }
     }
+    useStudioStore.getState().clearSelectedPartPair();
     setActiveRow(rowId);
     setSelectedRows([rowId]);
   };
@@ -327,6 +329,11 @@ export function StudioOutliner({ className }: { className?: string }): React.JSX
         aria-level={depth}
         aria-selected={active}
         data-testid={`outliner-part-${rowId}-${idSuffix}`}
+        data-ctx-row-id={rowId}
+        data-ctx-face-id={p.faceId ?? undefined}
+        data-ctx-part-key={p.key}
+        data-ctx-part-id={p.partId ?? undefined}
+        data-ctx-part-label={p.label}
         data-hidden={effectiveHidden ? "true" : "false"}
         className={cn(
           "flex items-center gap-1 rounded-[2px] py-0.5 pl-1 text-[10.5px]",
@@ -389,7 +396,7 @@ export function StudioOutliner({ className }: { className?: string }): React.JSX
       dir="rtl"
       aria-label="درخت ساختار پروژه"
       data-testid="studio-outliner"
-      className={cn("flex h-full min-h-0 flex-col bg-[#28292d] text-[10px] text-[#e1e3e8]", className)}
+      className={cn("flex h-full min-h-0 flex-col bg-background text-[10px] text-[#e1e3e8]", className)}
     >
       <div className="flex shrink-0 flex-col gap-1 border-b border-[#141517] bg-[#212226] p-1.5">
         <div className="flex items-center justify-between gap-2">
@@ -479,6 +486,7 @@ export function StudioOutliner({ className }: { className?: string }): React.JSX
                 aria-selected={isActive}
                 aria-expanded={hasChildren ? isOpen : undefined}
                 data-testid={`outliner-row-${rowId}`}
+                data-ctx-row-id={rowId}
                 data-active={isActive ? "true" : "false"}
                 data-hidden={m.hidden ? "true" : "false"}
                 className={cn(

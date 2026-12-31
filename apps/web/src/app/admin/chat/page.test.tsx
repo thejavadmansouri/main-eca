@@ -7,6 +7,7 @@ const api = vi.hoisted(() => ({
   getChannelMessages: vi.fn().mockResolvedValue([]),
   getDirectMessages: vi.fn().mockResolvedValue([]),
   sendInternalMessage: vi.fn().mockResolvedValue({ id: "sent-1" }),
+  editInternalMessage: vi.fn(),
   getStaffOptions: vi.fn().mockResolvedValue([
     { id: "u2", username: "ali", fullName: "علی کارگر", role: "STAFF" },
   ]),
@@ -63,6 +64,7 @@ const api = vi.hoisted(() => ({
 }));
 const authMocks = vi.hoisted(() => ({
   updateUser: vi.fn(),
+  role: "ADMIN",
 }));
 
 vi.mock("@/lib/api", () => api);
@@ -75,18 +77,101 @@ vi.mock("@/hooks/use-toast", () => ({
 vi.mock("@/lib/auth-store", () => ({
   useAuthStore: (selector: any) =>
     selector({
-      user: { id: "u1", fullName: "مدیر", role: "ADMIN", avatarAssetId: null },
+      user: { id: "u1", fullName: "مدیر", role: authMocks.role, avatarAssetId: null },
       updateUser: authMocks.updateUser,
     }),
 }));
 
 afterEach(() => {
+  authMocks.role = "ADMIN";
   cleanup();
   window.localStorage.clear();
   vi.clearAllMocks();
 });
 
 describe("ChatPage Layout & Search Fixes", () => {
+  function renderChat() {
+    window.HTMLElement.prototype.scrollTo = vi.fn();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(<QueryClientProvider client={client}><ChatPage /></QueryClientProvider>);
+  }
+
+  it("hides edit actions on a staff member's own messages", async () => {
+    authMocks.role = "STAFF";
+    api.getChannelMessages.mockResolvedValueOnce([
+      { id: "staff-msg", senderId: "u1", content: "پیام کارمند", createdAt: new Date().toISOString() },
+    ]);
+    renderChat();
+    expect(await screen.findByText("پیام کارمند")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "ویرایش پیام" })).toBeNull();
+  });
+
+  it("edits only the manager's own message and keeps the draft intact", async () => {
+    const msg = { id: "old", senderId: "u1", content: "متن قبلی", createdAt: new Date().toISOString() };
+    const other = { ...msg, id: "other", senderId: "u2", content: "پیام همکار" };
+    const updated = { ...msg, content: "متن اصلاحی", editedAt: new Date().toISOString() };
+    api.getChannelMessages.mockResolvedValueOnce([msg, other]).mockResolvedValueOnce([updated, other]);
+    api.editInternalMessage.mockResolvedValueOnce(updated);
+    renderChat();
+    const input = await screen.findByPlaceholderText(/پیام در کانال/);
+    fireEvent.change(input, { target: { value: "پیش‌نویس" } });
+    fireEvent.click(await screen.findByRole("button", { name: "ویرایش پیام" }));
+    const text = screen.getByLabelText("متن پیام برای ویرایش") as HTMLTextAreaElement;
+    expect(text.value).toBe(msg.content);
+    fireEvent.change(text, { target: { value: "  " } });
+    expect((screen.getByText("ذخیره تغییرات") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(text, { target: { value: "  متن اصلاحی " } });
+    fireEvent.keyDown(text, { key: "Enter", ctrlKey: true });
+    expect(await screen.findByText("ویرایش‌شده")).toBeTruthy();
+    expect(api.editInternalMessage).toHaveBeenCalledWith("old", "متن اصلاحی");
+    expect(api.sendInternalMessage).not.toHaveBeenCalled();
+    expect((input as HTMLInputElement).value).toBe("پیش‌نویس");
+  });
+
+  it("uses the same unrestricted picker and drop path, keeping successful files until send", async () => {
+    const { container } = renderChat();
+    const picker = container.querySelector<HTMLInputElement>('input[type="file"][multiple]')!;
+    expect(picker.hasAttribute("accept")).toBe(false);
+    const main = container.querySelector("main")!;
+    const files = ["job.nc", "bad.7z", "نقشه.skp"].map((name) => new File(["data"], name));
+    const dataTransfer = { types: ["Files"], files };
+    api.uploadChatAttachment.mockImplementation(async (file: File) => {
+      if (file.name === "bad.7z") throw new Error("failed");
+      return { name: file.name, url: "/file/" + file.name, type: "file" };
+    });
+    fireEvent.dragEnter(main, { dataTransfer });
+    expect(screen.getByText("فایل‌ها را اینجا رها کنید")).toBeTruthy();
+    fireEvent.drop(main, { dataTransfer });
+    expect(await screen.findByText("نقشه.skp")).toBeTruthy();
+    expect(screen.queryByText("bad.7z")).toBeNull();
+    expect(api.sendInternalMessage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText("حذف job.nc"));
+    fireEvent.change(picker, { target: { files: [new File(["data"], "no-extension")] } });
+    expect(await screen.findByText("no-extension")).toBeTruthy();
+    fireEvent.keyDown(screen.getByPlaceholderText(/پیام در کانال/), { key: "Enter" });
+    await waitFor(() => expect(api.sendInternalMessage).toHaveBeenCalledWith(expect.objectContaining({
+      attachments: [expect.objectContaining({ name: "نقشه.skp" }), expect.objectContaining({ name: "no-extension" })],
+    })));
+  });
+
+  it("rejects oversized or empty files and prevents delayed uploads crossing conversations", async () => {
+    const { container } = renderChat();
+    const main = container.querySelector("main")!;
+    const drop = (files: File[]) => fireEvent.drop(main, { dataTransfer: { types: ["Files"], files } });
+    drop([new File([], "empty"), new File([new Uint8Array(10 * 1024 * 1024 + 1)], "big")]);
+    drop(Array.from({ length: 6 }, () => new File(["1"], "a")));
+    expect(api.uploadChatAttachment).not.toHaveBeenCalled();
+    let finish!: (value: unknown) => void;
+    api.uploadChatAttachment.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    drop([new File(["data"], "private.rar")]);
+    expect(api.uploadChatAttachment).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByTestId("chat-category-direct"));
+    fireEvent.click(await screen.findByRole("button", { name: /علی کارگر/ }));
+    finish({ name: "private.rar", type: "file", url: "/private" });
+    await screen.findByPlaceholderText(/پیام مستقیم به/);
+    expect(screen.queryByText("private.rar")).toBeNull();
+  });
+
   it("constrains ALL pane scrolling inside container and uses RTL ps-8 search inputs without channel desc clutter", async () => {
     window.HTMLElement.prototype.scrollTo = vi.fn();
 

@@ -112,7 +112,23 @@ function mapHorizontalPlateGrainAxis(grainDirection: SkinGrainDirection | undefi
   return 'NONE';
 }
 
+// A loose part keeps its local XY cut face, even when mounted flat or on its side.
+export const boardPanelRoles = {
+  SHELF: { labelFa: 'طبقه', plane: 'TOP' },
+  SIDE_LEFT: { labelFa: 'دیواره چپ', plane: 'LEFT' },
+  SIDE_RIGHT: { labelFa: 'دیواره راست', plane: 'RIGHT' },
+  COUNTERTOP: { labelFa: 'صفحه رویی', plane: 'TOP' },
+} as const;
+export type BoardPanelRole = keyof typeof boardPanelRoles;
+
+export function boardPanelRole(spec: { productCategory?: unknown; panelRole?: unknown }): BoardPanelRole | undefined {
+  const key = spec.panelRole;
+  return spec.productCategory === 'PANEL' && typeof key === 'string' &&
+    Object.prototype.hasOwnProperty.call(boardPanelRoles, key) ? key as BoardPanelRole : undefined;
+}
+
 export interface FlatPanelPlacementInput {
+  panelRole?: BoardPanelRole;
   studioRowId: string;
   partId: string;
   pieceInstanceIds: string[];
@@ -128,7 +144,12 @@ export interface FlatPanelPlacementInput {
 export function buildFlatPanelPlacements3D(input: FlatPanelPlacementInput): AssemblyPlacement3D[] {
   const { widthMm, heightMm } = input.finishedDims;
   const depthMm = input.thicknessMm;
-  const grainAxis = mapVerticalPanelGrainAxis(input.grainDirection);
+  const plane = input.panelRole && boardPanelRoles[input.panelRole].plane;
+  const horizontal = plane === 'TOP';
+  const side = plane === 'LEFT' ? -1 : plane === 'RIGHT' ? 1 : 0;
+  const normal = { x: side, y: horizontal ? 1 : 0, z: plane ? 0 : 1 };
+  const localGrain = mapVerticalPanelGrainAxis(input.grainDirection);
+  const grainAxis = (horizontal && localGrain === 'Y') || (side && localGrain === 'X') ? 'Z' : localGrain;
   const hingeCount = input.hasHingeCup ? Math.max(2, input.hingeCount ?? 2) : 0;
   const hingeOnRight = input.hingeSide === 'right';
   const hingeX = hingeOnRight ? round2(widthMm / 2 - 22.5) : round2(-widthMm / 2 + 22.5);
@@ -159,16 +180,16 @@ export function buildFlatPanelPlacements3D(input: FlatPanelPlacementInput): Asse
     placementMode: 'ASSEMBLED',
     dimsMm: { widthMm, heightMm, depthMm },
     positionMm: {
-      x: round2(idx * (widthMm + gapMm)),
-      y: round2(heightMm / 2),
+      x: round2(idx * ((side ? depthMm : widthMm) + gapMm)),
+      y: round2((horizontal ? depthMm : heightMm) / 2),
       z: 0,
     },
-    rotationRad: { x: 0, y: 0, z: 0 },
-    frontFaceNormal: { x: 0, y: 0, z: 1 },
+    rotationRad: { x: horizontal ? -Math.PI / 2 : 0, y: side * Math.PI / 2, z: 0 },
+    frontFaceNormal: { ...normal },
     grainAxis,
     parentAssemblyId: null,
     jointAnchors,
-    explosionVector: { dx: 0, dy: 0, dz: 60 },
+    explosionVector: { dx: normal.x * 60, dy: normal.y * 60, dz: normal.z * 60 },
   }));
 }
 

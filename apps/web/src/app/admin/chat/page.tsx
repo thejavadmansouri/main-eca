@@ -124,6 +124,7 @@ import {
 } from "./chat-composer-helpers";
 import { ChatReferenceCard, getReferenceEntityMeta } from "./chat-reference-card";
 import { ProjectGroupInfoPanel } from "./project-group-info-panel";
+import { EditMessageDialog, type EditTarget } from "./edit-message-dialog";
 import { useAuthStore } from "@/lib/auth-store";
 import { faTime, faDate, toFa, ROLE_LABELS } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -488,6 +489,10 @@ function ChatPageContent() {
   );
   const [showEmojiPicker, setShowEmojiPicker] = React.useState(false);
   const [isUploadingAttachment, setIsUploadingAttachment] = React.useState(false);
+  const [editingMessage, setEditingMessage] = React.useState<EditTarget | null>(null);
+  const [draggingFiles, setDraggingFiles] = React.useState(false);
+  const fileDragDepth = React.useRef(0);
+  const activeUpload = React.useRef<symbol | null>(null);
   const [pendingAttachments, setPendingAttachments] = React.useState<
     Array<{
       type: "image" | "file" | "audio";
@@ -893,7 +898,14 @@ function ChatPageContent() {
     setFilterByActiveTopic(false);
     setIsProjectInfoExpanded(false);
     setReplyingTo(null);
-  }, [activeTab, selectedChannel, selectedUser?.id]);
+    setEditingMessage(null);
+    setPendingAttachments([]);
+    setAttachedReferences([]);
+    activeUpload.current = null;
+    setIsUploadingAttachment(false);
+    fileDragDepth.current = 0;
+    setDraggingFiles(false);
+  }, [activeServerConversationKey, currentUser?.id, activeKioskOperatorId]);
 
   React.useEffect(() => {
     setActiveItemIndex(0);
@@ -1603,7 +1615,7 @@ function ChatPageContent() {
 
   // ارسال پیام (با idempotency، پاسخ ساختاری replyToId و چند پیوست هم‌زمان)
   const handleSendMessage = () => {
-    if (isUploadingAttachment || isUploadingVoice) return;
+    if (isUploadingAttachment || isUploadingVoice || sendMut.isPending) return;
 
     const combinedRefs: ChatReferenceItem[] = [...attachedReferences];
     if (
@@ -1613,13 +1625,15 @@ function ChatPageContent() {
       combinedRefs.unshift(activeTopic);
     }
 
+    if (pendingAttachments.length + combinedRefs.length > 5) {
+      toast({ title: "حداکثر ۵ پیوست یا ارجاع مجاز است. یک مورد را حذف کنید.", variant: "destructive" });
+      return;
+    }
     const attachmentsToSend: any[] = [];
     for (const mediaAtt of pendingAttachments) {
-      if (attachmentsToSend.length >= 5) break;
       attachmentsToSend.push(mediaAtt);
     }
     for (const ref of combinedRefs) {
-      if (attachmentsToSend.length >= 5) break;
       attachmentsToSend.push({
         type: "reference",
         entityType: ref.entityType,
@@ -1700,49 +1714,53 @@ function ChatPageContent() {
   };
 
   // آپلود یک یا چند تصویر/فایل به سرور (تا سقف ۵ پیوست در هر پیام)
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files ?? []);
-    e.target.value = "";
-    if (!files.length) return;
-
-    const remainingSlots = Math.max(0, 5 - pendingAttachments.length - attachedReferences.length);
-    if (remainingSlots <= 0) {
+  const fileUploadBusy = isUploadingAttachment || isRecordingVoice || isUploadingVoice || sendMut.isPending;
+  const addFiles = async (files: File[]) => {
+    if (!files.length || activeUpload.current || fileUploadBusy) return;
+    const refs = new Set(attachedReferences.map(referenceKey));
+    if (activeTopic) refs.add(referenceKey(activeTopic));
+    const remainingSlots = Math.max(0, 5 - pendingAttachments.length - refs.size);
+    if (files.length > remainingSlots) {
       toast({
-        title: "سقف پیوست‌های پیام تکمیل است",
-        description: "حداکثر ۵ پیوست در هر پیام قابل ارسال است.",
+        title: "حداکثر ۵ پیوست در هر پیام مجاز است",
+        description: remainingSlots ? `تا ${toFa(remainingSlots)} فایل دیگر انتخاب کنید.` : "ابتدا یک پیوست یا ارجاع را حذف کنید.",
         variant: "destructive",
       });
       return;
     }
 
+    const upload = Symbol();
+    activeUpload.current = upload;
     setIsUploadingAttachment(true);
+    const failures: string[] = [];
     try {
-      const uploadedItems: Array<{
-        type: "image" | "file" | "audio";
-        url: string;
-        name: string;
-        size?: string;
-      }> = [];
-      for (const file of files.slice(0, remainingSlots)) {
-        const uploaded = await uploadChatAttachment(file);
-        uploadedItems.push({
-          type: uploaded.type === "image" ? "image" : uploaded.type === "audio" ? "audio" : "file",
-          url: uploaded.url,
-          name: uploaded.name || file.name,
-          size: uploaded.size || `${(file.size / 1024).toFixed(1)} KB`,
-        });
+      for (const file of files) {
+        if (activeUpload.current !== upload) return;
+        if (!file.size || file.size > 10 * 1024 * 1024) {
+          failures.push(`${file.name} — ${file.size ? "بیشتر از ۱۰ مگابایت" : "فایل خالی است"}`);
+          continue;
+        }
+        try {
+          const uploaded = await uploadChatAttachment(file);
+          if (activeUpload.current !== upload) return;
+          setPendingAttachments((prev) => [...prev, {
+            type: uploaded.type,
+            url: uploaded.url,
+            name: uploaded.name || file.name,
+            size: uploaded.size || `${(file.size / 1024).toFixed(1)} KB`,
+          }]);
+        } catch (err) {
+          failures.push(`${file.name} — ${err instanceof Error ? err.message : "بارگذاری ناموفق بود"}`);
+        }
       }
-      if (uploadedItems.length) {
-        setPendingAttachments((prev) => [...prev, ...uploadedItems].slice(0, 5));
+      if (activeUpload.current === upload && failures.length) {
+        toast({ title: "این فایل‌ها پیوست نشدند", description: failures.join("، "), variant: "destructive" });
       }
-    } catch (err: any) {
-      toast({
-        title: "خطا در آپلود پیوست",
-        description: err?.message || "فایل آپلود نشد.",
-        variant: "destructive",
-      });
     } finally {
-      setIsUploadingAttachment(false);
+      if (activeUpload.current === upload) {
+        activeUpload.current = null;
+        setIsUploadingAttachment(false);
+      }
     }
   };
 
@@ -2815,11 +2833,40 @@ function ChatPageContent() {
 
       {/* ───────────────────────── پنل اصلی نمایش گفتگو و پیام‌ها ───────────────────────── */}
       <main
+        onDragEnter={(e) => {
+          if (!e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+          fileDragDepth.current++;
+          setDraggingFiles(true);
+        }}
+        onDragOver={(e) => {
+          if (!e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = fileUploadBusy ? "none" : "copy";
+        }}
+        onDragLeave={() => {
+          fileDragDepth.current = Math.max(0, fileDragDepth.current - 1);
+          if (!fileDragDepth.current) setDraggingFiles(false);
+        }}
+        onDrop={(e) => {
+          if (!e.dataTransfer.files.length && !e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+          fileDragDepth.current = 0;
+          setDraggingFiles(false);
+          void addFiles(Array.from(e.dataTransfer.files));
+        }}
         className={cn(
           "flex-1 flex flex-col min-w-0 min-h-0 h-full bg-background relative",
           !mobileShowChat ? "hidden md:flex" : "flex"
         )}
       >
+        {draggingFiles && (
+          <div role="status" className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-primary bg-background/95 text-center">
+            <Paperclip className="size-7 text-primary" />
+            <strong className="text-sm">{fileUploadBusy ? "لطفاً کمی صبر کنید" : "فایل‌ها را اینجا رها کنید"}</strong>
+            <span className="text-xs text-muted-foreground">همهٔ فرمت‌ها، تا ۵ پیوست، هر فایل حداکثر ۱۰ مگابایت</span>
+          </div>
+        )}
         {/* ۱. نوار سربرگ گفتگو */}
         <div className="h-14 border-b border-border/80 px-4 flex items-center justify-between bg-card shrink-0">
           <div className="flex items-center gap-3">
@@ -3378,7 +3425,7 @@ function ChatPageContent() {
                     {/* بالن پیام */}
                     <div
                       className={cn(
-                        "p-3 rounded-2xl text-xs leading-relaxed shadow-xs break-words space-y-2 relative transition-all",
+                        "max-w-full p-3 rounded-2xl text-xs leading-relaxed shadow-xs break-words space-y-2 relative transition-all",
                         isMe
                           ? "bg-primary text-primary-foreground rounded-ee-xs"
                           : "bg-card text-foreground rounded-es-xs border border-border/80"
@@ -3593,6 +3640,18 @@ function ChatPageContent() {
 
                   {/* زمان ارسال و وضعیت واقعی تأیید سرور / خوانده‌شدن DM */}
                   <div className="flex items-center gap-1 text-[10px] text-muted-foreground mt-1 px-1 font-mono">
+                    {isMe && isCurrentUserManager && !isKioskSessionExpired && (
+                      <button
+                        type="button"
+                        className="rounded-md p-1.5 hover:bg-muted hover:text-primary focus-visible:outline-primary"
+                        title="ویرایش پیام"
+                        aria-label="ویرایش پیام"
+                        onClick={() => setEditingMessage({ id: m.id, content: m.content, hasAttachments: !!m.attachments?.length })}
+                      >
+                        <Pencil className="size-3.5" />
+                      </button>
+                    )}
+                    {m.editedAt && <span className="font-sans" title={`${faDate(m.editedAt)}، ${faTime(m.editedAt)}`}>ویرایش‌شده</span>}
                     <span>{faTime(m.createdAt)}</span>
                     {isMe &&
                       (activeTab === "direct" && (m.isRead || m.readAt) ? (
@@ -4008,8 +4067,11 @@ function ChatPageContent() {
               type="file"
               multiple
               ref={fileInputRef}
-              onChange={handleFileChange}
-              accept="image/*,audio/*,application/pdf,.txt,.csv,.zip,.doc,.docx,.xls,.xlsx,.dwg,.dxf"
+              onChange={(e) => {
+                const files = Array.from(e.target.files ?? []);
+                e.target.value = "";
+                void addFiles(files);
+              }}
               className="hidden"
             />
 
@@ -4017,8 +4079,8 @@ function ChatPageContent() {
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              disabled={isUploadingAttachment}
-              title="پیوست تصویر نقشه، رندر یا سند کارگاهی"
+              disabled={fileUploadBusy}
+              title="پیوست فایل با هر فرمت، با انتخاب یا کشیدن و رها کردن (حداکثر ۱۰ مگابایت برای هر فایل)"
               className="p-2.5 rounded-xl border border-border/80 bg-background hover:bg-muted text-muted-foreground hover:text-foreground transition-colors shrink-0 disabled:opacity-50"
             >
               {isUploadingAttachment ? <Loader2 className="size-4 animate-spin text-primary" /> : <Paperclip className="size-4" />}
@@ -4112,7 +4174,7 @@ function ChatPageContent() {
             <button
               type="button"
               onClick={handleSendVoiceMessage}
-              disabled={isUploadingVoice}
+              disabled={isUploadingVoice || isUploadingAttachment}
               title={isRecordingVoice ? "پایان ضبط و ارسال ویس" : "ضبط یادداشت صوتی کارگاهی"}
               className={cn(
                 "p-2.5 rounded-xl border transition-all shrink-0 disabled:opacity-50",
@@ -4142,6 +4204,34 @@ function ChatPageContent() {
           </div>
         </div>
       </main>
+
+      {editingMessage && (
+        <EditMessageDialog
+          message={editingMessage}
+          onClose={() => setEditingMessage(null)}
+          onSaved={(updated) => {
+            const refresh = (m: any) => {
+              if (m?.id === updated.id) return { ...m, ...updated };
+              if (m?.replyTo?.id === updated.id) return { ...m, replyTo: { ...m.replyTo, ...updated } };
+              return m;
+            };
+            const key = activeTab === "channel"
+              ? ["channel-messages", currentUser?.id, selectedChannel]
+              : ["direct-messages", currentUser?.id, selectedUser?.id];
+            queryClient.setQueryData<any[]>(key, (rows) => rows?.map(refresh));
+            setOlderStore((prev) => {
+              const page = prev[conversationKey];
+              return page ? { ...prev, [conversationKey]: { ...page, messages: page.messages.map(refresh) } } : prev;
+            });
+            setReplyingTo(refresh);
+            setEditingMessage(null);
+            invalidateActiveMessages();
+            for (const query of ["chat-pins", "chat-bookmarks", "chat-server-search"]) {
+              queryClient.invalidateQueries({ queryKey: [query, currentUser?.id] });
+            }
+          }}
+        />
+      )}
 
       {/* ───────────────────────── مدال ساخت / ویرایش گروه کاری ───────────────────────── */}
       {newGroupModalOpen && (

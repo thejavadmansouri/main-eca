@@ -1,5 +1,11 @@
 'use client';
 
+import { panelBox } from './panel-layout';
+import { panelRegion, regionPath } from './panel-boolean';
+import { boardOps, outline } from './panel-operations';
+import { KitchenDesigner } from './KitchenDesigner';
+import { GuidedDesign } from './GuidedDesign';
+import { ZoomContext } from './workspace/Menus';
 import * as React from 'react';
 import {
   AlertTriangle,
@@ -34,6 +40,7 @@ import { Stage2DTrimSectionSvg } from './Stage2DTrimSectionSvg';
 import { Stage2DQuickFixDiff } from './Stage2DQuickFixDiff';
 import { Stage2DSeamPlanSvg } from './Stage2DSeamPlanSvg';
 import { Stage2DTopPlanSvg } from './Stage2DTopPlanSvg';
+import { ColumnFaceEditor } from './ColumnFaceEditor';
 import { Stage2DUnrolledColumnSvg } from './Stage2DUnrolledColumnSvg';
 import { StudioViewer3DLazy } from './StudioViewer3DLazy';
 import { createPresetRow } from './studio-presets';
@@ -75,7 +82,10 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
   const selectPartForPairing = useStudioStore(s => s.selectPartForPairing);
 
   const [diffIssue, setDiffIssue] = React.useState<DfmIssue | null>(null);
-  const [zoomPct, setZoomPct] = React.useState<number>(100);
+  const [localZoom, setLocalZoom] = React.useState<number>(100);
+  const sharedZoom = React.useContext(ZoomContext);
+  const zoomPct = sharedZoom?.zoom ?? localZoom;
+  const setZoomPct = sharedZoom?.setZoom ?? setLocalZoom;
   const [show3DInCombined, setShow3DInCombined] = React.useState<boolean>(true);
   const viewMode = stage2DViewMode;
   const setViewMode = setStage2DViewMode;
@@ -110,6 +120,13 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
     };
   }, [activeRow, selectedParts, selectedPartPair, pairAnchorPart]);
 
+  const [editingColumnId, setEditingColumnId] = React.useState<string | null>(null);
+  const editColumnFace = (faceId: string) => {
+    if (activeRow?.kind !== 'COLUMN' || activeTool === 'pair_connect') return;
+    focusPartForEditing({ rowId: activeRow.studioRowId, faceId });
+    setEditingColumnId(activeRow.studioRowId);
+  };
+
   const handleSelectColumnFace = React.useCallback(
     (faceId: string, opts?: { ctrlKey?: boolean }) => {
       if (activeRow && (opts?.ctrlKey || activeTool === 'pair_connect')) {
@@ -127,6 +144,7 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
         });
         return;
       }
+      useStudioStore.getState().clearSelectedPartPair();
       setActiveFace(faceId);
     },
     [activeRow, activeTool, selectPartForPairing, setActiveFace],
@@ -157,7 +175,7 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
         data-testid="studio-stage-2d"
         dir="rtl"
         className={cn(
-          'flex h-full min-h-[320px] flex-col items-center justify-center rounded-lg border border-dashed border-[#3d414a] bg-[#1c1e22] p-6 text-center text-[#f3f4f6]',
+          'flex h-full min-h-0 overflow-auto flex-col items-center justify-center bg-[#1c1e22] p-4 text-center text-[#f3f4f6]',
           className,
         )}
       >
@@ -165,12 +183,8 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
           data-testid="studio-stage-2d-empty"
           className="flex flex-col items-center justify-center"
         >
-        <Ruler className="mb-2 h-8 w-8 text-[#38bdf8]" />
-        <h3 className="text-sm font-semibold text-[#f3f4f6]">بوم طراحی مهندسی آماده است</h3>
-        <p className="mt-1 max-w-md text-xs text-[#b4bac5]">
-          برای شروع طراحی، یکی از الگوهای آماده زیر را با ۱ کلیک اضافه کنید یا از نوار ابزار سمت راست و خط فرمان پایین استفاده کنید:
-        </p>
-        <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+        <div className="flex flex-wrap justify-center gap-2"><GuidedDesign /><KitchenDesigner /></div>
+        <div className="mt-4 flex max-w-xl flex-wrap items-center justify-center gap-1 border-t border-[#39414b] pt-3">
           <button
             type="button"
             data-testid="empty-start-6stave-btn"
@@ -178,10 +192,10 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
               addRow(createPresetRow('col_customer_6stave'));
               setStage2DViewMode('combined_3view');
             }}
-            className="inline-flex items-center gap-1.5 rounded border border-[#38bdf8]/50 bg-[#0284c7]/25 px-3 py-1.5 text-xs font-semibold text-[#7dd3fc] hover:bg-[#0284c7]/40"
+            className="inline-flex h-8 items-center gap-1.5 rounded px-2 text-xs text-slate-200 hover:bg-white/10"
           >
             <Columns3 className="h-3.5 w-3.5" />
-            <span>+ ستون لته‌ای (۶ لت)</span>
+            <span>ستون لته‌ای (۶ لت)</span>
           </button>
           <button
             type="button"
@@ -190,10 +204,10 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
               addRow(createPresetRow('col_rect_filleted_r100'));
               setStage2DViewMode('combined_3view');
             }}
-            className="inline-flex items-center gap-1.5 rounded border border-violet-400/50 bg-violet-500/20 px-3 py-1.5 text-xs font-medium text-violet-200 hover:bg-violet-500/35"
+            className="inline-flex h-8 items-center gap-1.5 rounded px-2 text-xs text-slate-200 hover:bg-white/10"
           >
-            <Hexagon className="h-3.5 w-3.5 text-violet-300" />
-            <span>+ ستون گوشه‌گرد (R100)</span>
+            <Hexagon className="h-3.5 w-3.5 text-slate-400" />
+            <span>ستون گوشه‌گرد (R100)</span>
           </button>
           <button
             type="button"
@@ -201,10 +215,10 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
             onClick={() => {
               addRow(createPresetRow('coffee_bar_project_classic'));
             }}
-            className="inline-flex items-center gap-1.5 rounded border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/25"
+            className="inline-flex h-8 items-center gap-1.5 rounded px-2 text-xs text-slate-200 hover:bg-white/10"
           >
-            <Layers className="h-3.5 w-3.5 text-amber-300" />
-            <span>+ کافی‌بار ترکیبی</span>
+            <Layers className="h-3.5 w-3.5 text-slate-400" />
+            <span>کافی‌بار ترکیبی</span>
           </button>
           <button
             type="button"
@@ -212,10 +226,10 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
               addRow(createPresetRow('door_shaker'));
               setStage2DViewMode('blueprint');
             }}
-            className="inline-flex items-center gap-1.5 rounded border border-[#454a54] bg-[#2a2d34] px-3 py-1.5 text-xs font-medium text-[#f3f4f6] hover:bg-[#343841]"
+            className="inline-flex h-8 items-center gap-1.5 rounded px-2 text-xs text-slate-200 hover:bg-white/10"
           >
-            <DoorClosed className="h-3.5 w-3.5 text-amber-300" />
-            <span>+ درب شیکر</span>
+            <DoorClosed className="h-3.5 w-3.5 text-slate-400" />
+            <span>درب شیکر</span>
           </button>
           <button
             type="button"
@@ -223,10 +237,10 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
               addRow(createPresetRow('hood_canopy_convex'));
               setStage2DViewMode('seam_plan');
             }}
-            className="inline-flex items-center gap-1.5 rounded border border-[#454a54] bg-[#2a2d34] px-3 py-1.5 text-xs font-medium text-[#f3f4f6] hover:bg-[#343841]"
+            className="inline-flex h-8 items-center gap-1.5 rounded px-2 text-xs text-slate-200 hover:bg-white/10"
           >
-            <Spline className="h-3.5 w-3.5 text-[#38bdf8]" />
-            <span>+ هلال هود</span>
+            <Spline className="h-3.5 w-3.5 text-slate-400" />
+            <span>هلال هود</span>
           </button>
         </div>
         </div>
@@ -259,6 +273,10 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
         className,
       )}
     >
+      {activeRow?.kind === 'COLUMN' && editingColumnId === activeRow.studioRowId && (
+        <ColumnFaceEditor row={activeRow} compiled={compiledRow ?? undefined} displayUnit={displayUnit}
+          showTrigger={false} open setOpen={next => { if (!next) setEditingColumnId(null); }} />
+      )}
       {/* Top Stage Header + View Mode Switcher + CAD Zoom HUD */}
       <div className="flex min-h-[26px] flex-wrap items-center justify-between gap-1.5 border-b border-[#141517] pb-1">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -310,7 +328,8 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {/* CAD Zoom Controls */}
+          {/* Standalone viewers keep their own zoom controls. */}
+          {(!sharedZoom || sharedZoom.inline) && <>
           <div className="inline-flex h-[22px] items-center gap-0.5 rounded-[2px] border border-[#454a54] bg-[#1c1e22] px-1 font-mono text-[9.5px] text-[#d1d5db]">
             <CadTip label="بزرگ‌نمایی" side="bottom">
               <button
@@ -357,6 +376,7 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
 
           <span className="h-3.5 w-px bg-[#3c3e45]" aria-hidden />
 
+          </>}
           {/* Interactive SVG View Tabs (Icon-first + Hover Tooltip) */}
           <div className="flex flex-wrap items-center gap-0.5" role="tablist" aria-label="نماهای ۲بعدی">
             {tabs.map(t => {
@@ -392,6 +412,7 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
         className="relative min-h-0 flex-1 overflow-auto rounded bg-[#1a1c20] p-1"
       >
         <div
+          className={viewMode === 'blueprint' ? 'h-full' : undefined}
           style={
             zoomPct === 100
               ? undefined
@@ -417,6 +438,8 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
                 نمایش این ردیف
               </button>
             </div>
+          ) : !!activeRow.spec.panelOutlineMm && panelBox(activeRow) ? (
+            <BoardProfile row={activeRow}/>
           ) : activeRow.kind === 'COMPOSITE_PROJECT' ? (
             <div data-testid="stage2d-composite-overview" className="space-y-2 p-2">
               <div className="rounded border border-amber-500/35 bg-amber-950/20 p-2 text-xs text-amber-200">
@@ -458,13 +481,7 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
                   activeFaceId={activeFaceId}
                   onSelectFace={handleSelectColumnFace}
                   pairedFaceIds={pairedFaceIds}
-                  onEditFace={faceId =>
-                    focusPartForEditing({
-                      rowId: activeRow.studioRowId,
-                      faceId,
-                      tab: 'face_canvas',
-                    })
-                  }
+                  onEditFace={activeTool === 'pair_connect' ? undefined : editColumnFace}
                   displayUnit={displayUnit}
                 />
                 {(() => {
@@ -528,6 +545,7 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
           )}
           {viewMode === 'blueprint' && (
             <Stage2DBlueprintSvg
+              fitViewport
               row={activeRow}
               compiledRow={compiledRow}
               activeFaceId={activeFaceId}
@@ -544,13 +562,7 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
               activeFaceId={activeFaceId}
               onSelectFace={handleSelectColumnFace}
               pairedFaceIds={pairedFaceIds}
-              onEditFace={faceId =>
-                focusPartForEditing({
-                  rowId: activeRow.studioRowId,
-                  faceId,
-                  tab: 'face_canvas',
-                })
-              }
+              onEditFace={activeTool === 'pair_connect' ? undefined : editColumnFace}
               displayUnit={displayUnit}
             />
           )}
@@ -631,4 +643,16 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
       )}
     </div>
   );
+}
+
+function BoardProfile({row}:{row:import('@warehouse-os/wood-engine').StudioRow}) {
+  const b = panelBox(row)!;
+  return <svg data-testid="advanced-panel-outline" className="h-full min-h-48 w-full"
+    viewBox={[-20,-20,b.widthMm+40,b.heightMm+40].join(' ')}>
+    <path d={regionPath(panelRegion(row,{...b,x:0,y:0}))} stroke="#65dfcd" fill="#155252"
+      fillRule="evenodd" strokeWidth={2} vectorEffect="non-scaling-stroke"/>
+    {boardOps(row)?.filter(o=>!o.through).map(o=><polygon key={o.id}
+      points={outline(o).map(p=>p.xMm+','+(b.heightMm-p.yMm)).join(' ')}
+      fill={o.kind==='pad'?'#278867':'#9a5726'} stroke="#ffbc70"/>)}
+  </svg>;
 }

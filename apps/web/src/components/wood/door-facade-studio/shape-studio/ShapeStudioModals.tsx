@@ -21,6 +21,8 @@ export interface ShapePasteModalProps {
   open: boolean;
   clipboard: ShapeClipboardItem | null;
   targetTabTitle: string;
+  /** Undefined for shape documents, null for a project without a selected flat panel. */
+  mainTarget?: { label: string; thickness?: number } | null;
   onConfirm: (opts: PasteShapeOptions) => void;
   onClose: () => void;
 }
@@ -31,15 +33,29 @@ export function ShapePasteModal({
   open,
   clipboard,
   targetTabTitle,
+  mainTarget,
   onConfirm,
   onClose,
 }: ShapePasteModalProps): React.JSX.Element | null {
-  const [op, setOp] = React.useState<ShapeBooleanOp>('SUBTRACT');
+  const [op, setOp] = React.useState<ShapeBooleanOp>(mainTarget === null ? 'ADD' : 'SUBTRACT');
   const [placement, setPlacement] = React.useState<PasteShapeOptions['placement']>('CENTER');
   const [depthMode, setDepthMode] = React.useState<'THROUGH' | '40' | '18' | '120'>('THROUGH');
   const [skinMethod, setSkinMethod] = React.useState<ShapeSkinMethod>('5+3');
 
+  const [cutDepth, setCutDepth] = React.useState('');
   if (!open || !clipboard) return null;
+
+  const project = mainTarget !== undefined;
+  const panelCut = project && (op === 'SUBTRACT' || op === 'FRAME');
+  const depth = project
+    ? (panelCut && cutDepth !== '' ? Number(cutDepth) : undefined)
+    : (depthMode === 'THROUGH' ? undefined : Number(depthMode));
+  const invalidDepth = panelCut && depth !== undefined &&
+    !(depth > 0 && depth < (mainTarget?.thickness ?? 0));
+  const operations = project
+    ? OP_LIST.filter(key => key === 'ADD' || key === 'INDEPENDENT' ||
+        (mainTarget && (key === 'SUBTRACT' || key === 'FRAME')))
+    : OP_LIST;
 
   return (
     <div
@@ -50,7 +66,7 @@ export function ShapePasteModal({
       dir="rtl"
       className="fixed inset-0 z-[150] flex items-center justify-center bg-black/70 p-4"
     >
-      <div className="w-full max-w-lg rounded-[3px] border border-[#4a4d55] bg-[#25262a] text-[#e8e9ec] shadow-2xl">
+      <div className="max-h-[95dvh] w-full max-w-lg overflow-y-auto rounded-[3px] border border-[#4a4d55] bg-[#25262a] text-[#e8e9ec] shadow-2xl">
         <div className="flex items-center justify-between border-b border-[#3c3e45] bg-[#303237] px-3 py-2">
           <div>
             <h2 className="text-xs font-bold text-white">انتخاب عملیات پیست شکل</h2>
@@ -74,9 +90,23 @@ export function ShapePasteModal({
 
         <div className="space-y-3 p-3">
           <div className="space-y-1.5">
-            {OP_LIST.map(opKey => {
+            {project && (
+              <p className="mb-2 text-xs text-[#b2d8ff]">
+                {mainTarget
+                  ? `پنل انتخابی: ${mainTarget.label} · ضخامت ${mainTarget.thickness ?? 'نامشخص'} میلی‌متر`
+                  : 'برای برش، ابتدا یک پنل تخت را انتخاب کنید.'}
+              </p>
+            )}
+            {operations.map(opKey => {
               const meta = SHAPE_OP_META[opKey];
               const active = op === opKey;
+              const projectLabel = project && ({
+                SUBTRACT: ['برش روی پنل', 'مسیر منحنی به چندضلعی روی سطح جلوی پنل تبدیل می‌شود.'],
+                FRAME: ['بازشو روی پنل', 'بازشوی مستطیلی یا برش مطابق مسیر شکل روی سطح جلو.'],
+                ADD: ['افزودن قطعهٔ قوسی', 'یک ردیف مستقل به پروژه اضافه می‌شود و به پنل متصل نیست.'],
+                INDEPENDENT: ['افزودن پنل مستقل', 'یک ردیف پنل جدید در پروژه ایجاد می‌شود.'],
+                INTERSECT: undefined,
+              })[opKey];
               return (
                 <label
                   key={opKey}
@@ -96,8 +126,8 @@ export function ShapePasteModal({
                     className="mt-0.5 accent-[#2f7fe0]"
                   />
                   <div>
-                    <div className="font-semibold">{meta.labelFa}</div>
-                    <div className="mt-0.5 text-[10px] text-[#b2b5bd]">{meta.descriptionFa}</div>
+                    <div className="font-semibold">{projectLabel ? projectLabel[0] : meta.labelFa}</div>
+                    <div className="mt-0.5 text-[10px] text-[#b2b5bd]">{projectLabel ? projectLabel[1] : meta.descriptionFa}</div>
                   </div>
                 </label>
               );
@@ -105,7 +135,7 @@ export function ShapePasteModal({
           </div>
 
           <div className="grid grid-cols-1 gap-2 border-t border-[#3c3e45] pt-2.5 text-[10.5px] sm:grid-cols-3">
-            <label className="space-y-1">
+            {(!project || panelCut) && <label className="space-y-1">
               <span className="text-[#b2b5bd]">جایگذاری اولیه</span>
               <select
                 value={placement}
@@ -116,8 +146,20 @@ export function ShapePasteModal({
                 <option value="FRONT_EDGE">لبه جلو / پایین</option>
                 <option value="INSCRIBED">محاط در دهانه</option>
               </select>
-            </label>
-            <label className="space-y-1">
+            </label>}
+            {panelCut && (
+              <label className="space-y-1 sm:col-span-2">
+                <span className="text-[#b2b5bd]">عمق برش (میلی‌متر) · خالی برای برش سراسری</span>
+                <input inputMode="decimal" dir="ltr" placeholder="سراسری"
+                  data-testid="panel-cut-depth" value={cutDepth}
+                  aria-invalid={invalidDepth} onChange={e => setCutDepth(e.target.value)}
+                  className={`h-7 w-full rounded-[2px] border px-1.5 ${CAD_THEME.inputBg}`} />
+                {invalidDepth && <span role="alert" className="block text-red-300">
+                  عمق باید مثبت و کمتر از ضخامت پنل باشد.
+                </span>}
+              </label>
+            )}
+            {!project && <label className="space-y-1">
               <span className="text-[#b2b5bd]">عمق عملیات</span>
               <select
                 value={depthMode}
@@ -129,8 +171,8 @@ export function ShapePasteModal({
                 <option value="40">عمق ۴۰mm</option>
                 <option value="120">عمق ۱۲۰mm</option>
               </select>
-            </label>
-            <label className="space-y-1">
+            </label>}
+            {(!project || op === 'ADD') && <label className="space-y-1">
               <span className="text-[#b2b5bd]">پوسته خم</span>
               <select
                 value={skinMethod}
@@ -143,7 +185,7 @@ export function ShapePasteModal({
                   </option>
                 ))}
               </select>
-            </label>
+            </label>}
           </div>
         </div>
 
@@ -158,12 +200,13 @@ export function ShapePasteModal({
           <button
             type="button"
             data-testid="paste-confirm-btn"
+            disabled={invalidDepth}
             onClick={() =>
               onConfirm({
                 op,
                 placement,
-                depthMode: depthMode === 'THROUGH' ? 'THROUGH' : 'BLIND',
-                ...(depthMode !== 'THROUGH' ? { blindDepthMm: Number(depthMode) } : {}),
+                depthMode: depth === undefined ? 'THROUGH' : 'BLIND',
+                ...(depth !== undefined ? { blindDepthMm: depth } : {}),
                 skinMethod,
               })
             }

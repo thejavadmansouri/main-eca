@@ -210,7 +210,27 @@ function extractPredicateOptionId(pred: string): string {
   return pred.trim();
 }
 
-export function InspectorOptionsTab() {
+function blankFaceCanvas(faceKey: string): FaceCanvas {
+  return {
+    faceId: faceKey,
+    margins: { top: 0, bottom: 0, left: 0, right: 0 },
+    offsetX: 0,
+    offsetY: 0,
+    mirror: "NONE",
+    symmetric: true,
+    split: "VERTICAL",
+    dividerMm: 0,
+    zones: [
+      {
+        id: `zone-${faceKey}`,
+        size: { unit: "FLEX", weight: 1, lockMode: "UNLOCKED" },
+        profile: "FLAT",
+      },
+    ],
+  };
+}
+
+export function InspectorOptionsTab({ faceOnly = false }: { faceOnly?: boolean } = {}) {
   const draft = useStudioStore((s) => s.draft);
   const activeRowId = useStudioStore((s) => s.activeRowId);
   const selectedRowIds = useStudioStore((s) => s.selectedRowIds);
@@ -228,7 +248,7 @@ export function InspectorOptionsTab() {
   const updateZone = useStudioStore((s) => s.updateZone);
   const getMixedSelectionState = useStudioStore((s) => s.getMixedSelectionState);
 
-  const [scope, setScope] = React.useState<OptionScope>(() => (activeEdgeCode ? "EDGE" : "ROW"));
+  const [scope, setScope] = React.useState<OptionScope>(() => (activeEdgeCode ? "EDGE" : faceOnly ? "FACE" : "ROW"));
   const [localEdge, setLocalEdge] = React.useState<EdgeCode>(() => activeEdgeCode ?? "L1");
   const selectedEdge: EdgeCode = activeEdgeCode ?? localEdge;
   const [categoryFilter, setCategoryFilter] = React.useState<OptionUiCategory | "ALL">("ALL");
@@ -261,8 +281,16 @@ export function InspectorOptionsTab() {
       : "FLAT_PANEL";
 
   const { canvas: activeCanvas, faceId: resolvedFaceId } = React.useMemo(
-    () => resolveActiveFaceCanvas(activeRow, activeFaceId),
-    [activeRow, activeFaceId],
+    () => {
+      if (faceOnly && activeRow?.kind === "COLUMN" && activeFaceId) {
+        return {
+          faceId: activeFaceId,
+          canvas: resolveRowFaceCanvas(activeRow, activeFaceId) ?? blankFaceCanvas(activeFaceId),
+        };
+      }
+      return resolveActiveFaceCanvas(activeRow, activeFaceId);
+    },
+    [activeRow, activeFaceId, faceOnly],
   );
 
   const zonePath = React.useMemo(
@@ -499,23 +527,11 @@ export function InspectorOptionsTab() {
 
       if (scope === "FACE") {
         const faceKey = resolvedFaceId ?? activeFaceId ?? "face-0";
-        const baseCanvas: FaceCanvas = activeCanvas ?? {
-          faceId: faceKey,
-          margins: { top: 0, bottom: 0, left: 0, right: 0 },
-          offsetX: 0,
-          offsetY: 0,
-          mirror: "NONE",
-          symmetric: true,
-          split: "VERTICAL",
-          dividerMm: 0,
-          zones: [
-            {
-              id: `zone-${faceKey}`,
-              size: { unit: "FLEX", weight: 1, lockMode: "UNLOCKED" },
-              profile: "FLAT",
-            },
-          ],
-        };
+        if (matchedCatalogDoor && activeRow.kind === "COLUMN") {
+          useStudioStore.getState().applyPlusChoobModelToRowOrStave(activeRow.studioRowId, matchedCatalogDoor.code, faceKey);
+          return;
+        }
+        const baseCanvas: FaceCanvas = activeCanvas ?? blankFaceCanvas(faceKey);
         updateFaceCanvas(
           activeRow.studioRowId,
           {
@@ -639,9 +655,9 @@ export function InspectorOptionsTab() {
         <div
           role="group"
           aria-label="انتخاب دامنه گزینه"
-          className="grid grid-cols-5 gap-1 rounded-[10px] bg-[rgba(118,118,128,0.12)] p-[3px]"
+          className={`grid gap-1 rounded-[10px] bg-[rgba(118,118,128,0.12)] p-[3px] ${faceOnly ? "grid-cols-3" : "grid-cols-5"}`}
         >
-          {SCOPE_TABS.map((s) => (
+          {SCOPE_TABS.filter(s => !faceOnly || ["FACE", "ZONE", "EDGE"].includes(s.id)).map((s) => (
             <button
               key={s.id}
               type="button"

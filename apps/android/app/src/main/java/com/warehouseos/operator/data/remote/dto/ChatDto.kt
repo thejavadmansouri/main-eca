@@ -87,6 +87,7 @@ data class ChatMessageDto(
     val isRead: Boolean = false,
     val readAt: String? = null,
     val createdAt: String = "",
+    val editedAt: String? = null,
     val sender: ChatSenderDto? = null,
     val reactions: List<ChatReactionSummaryDto> = emptyList(),
     val isPinned: Boolean = false,

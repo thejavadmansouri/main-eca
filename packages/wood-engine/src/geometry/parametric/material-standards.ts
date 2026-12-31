@@ -462,7 +462,7 @@ export function validateMaterialThickness(
       ? profile.allowedThicknessesMm
       : [profile.nominalThicknessMm];
 
-  const matches = validList.some(t => Math.abs(t - requestedThicknessMm) <= tol);
+  const matches = validList.some(t => Math.abs(t - requestedThicknessMm) <= tol + 1e-8);
   if (matches) return null;
 
   return {

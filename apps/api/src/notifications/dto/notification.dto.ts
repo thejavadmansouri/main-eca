@@ -148,6 +148,11 @@ export class ChatReferencesQueryDto {
   limit?: number;
 }
 
+export class EditMessageDto {
+  @IsString()
+  content: string;
+}
+
 export class SendMessageDto {
   @IsOptional()
   @IsString()

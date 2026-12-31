@@ -2,6 +2,7 @@ package com.warehouseos.operator.ui.screens.chat
 
 import android.Manifest
 import android.graphics.BitmapFactory
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -78,6 +80,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,6 +88,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -106,6 +110,9 @@ import com.warehouseos.operator.ui.components.StatusBanner
 import com.warehouseos.operator.ui.components.faNum
 import com.warehouseos.operator.ui.screens.voice.StillCameraCapture
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val QUICK_REACTIONS = listOf("👍", "❤️", "🔥", "✅")
 
@@ -130,7 +137,34 @@ fun ChatThreadScreen(
         if (uri != null) viewModel.onGalleryImagePicked(uri)
     }
 
+    val documentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetMultipleContents(),
+        onResult = viewModel::onDocumentsPicked,
+    )
+    var showAttachmentMenu by remember { mutableStateOf(false) }
+    if (showAttachmentMenu) {
+        AlertDialog(
+            onDismissRequest = { showAttachmentMenu = false },
+            title = { Text("افزودن پیوست") },
+            text = {
+                Column {
+                    Text("حداکثر ۵ پیوست، هر فایل تا ۱۰ مگابایت")
+                    TextButton(onClick = {
+                        showAttachmentMenu = false
+                        documentLauncher.launch("*/*")
+                    }) { Text("انتخاب فایل با هر فرمت") }
+                    TextButton(onClick = {
+                        showAttachmentMenu = false
+                        galleryLauncher.launch("image/*")
+                    }) { Text("انتخاب عکس فشرده از گالری") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showAttachmentMenu = false }) { Text("انصراف") } },
+        )
+    }
+
     var actionSheetMessage by remember { mutableStateOf<ChatMessageDto?>(null) }
+    var editingMessage by remember { mutableStateOf<ChatMessageDto?>(null) }
     var zoomedImageFile by remember { mutableStateOf<File?>(null) }
 
     LaunchedEffect(state.infoMessage) {
@@ -433,7 +467,7 @@ fun ChatThreadScreen(
             }
 
             // نوار ورودی پیام لمسی (دوربین + گالری + ویس + متن + ارسال)
-            val composerEnabled = !state.isUnauthorized
+            val composerEnabled = !state.isUnauthorized && !state.isAddingFiles
             Surface(
                 tonalElevation = 2.dp,
                 modifier = Modifier.fillMaxWidth(),
@@ -453,11 +487,15 @@ fun ChatThreadScreen(
                         Icon(Icons.Filled.PhotoCamera, contentDescription = "عکس با دوربین")
                     }
                     IconButton(
-                        onClick = { galleryLauncher.launch("image/*") },
+                        onClick = { showAttachmentMenu = true },
                         enabled = composerEnabled,
-                        modifier = Modifier.size(44.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
-                        Icon(Icons.Filled.Image, contentDescription = "انتخاب تصویر")
+                        if (state.isAddingFiles) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                        } else {
+                            Icon(Icons.Filled.AttachFile, contentDescription = "پیوست فایل یا تصویر")
+                        }
                     }
                     IconButton(
                         onClick = {
@@ -509,6 +547,46 @@ fun ChatThreadScreen(
         }
     }
 
+    editingMessage?.let { msg ->
+        var content by remember(msg.id) { mutableStateOf(msg.content) }
+        var saving by remember { mutableStateOf(false) }
+        var error by remember { mutableStateOf<String?>(null) }
+        val scope = rememberCoroutineScope()
+        AlertDialog(
+            onDismissRequest = { if (!saving) editingMessage = null },
+            title = { Text("ویرایش پیام") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = content,
+                        onValueChange = { content = it },
+                        label = { Text("متن پیام") },
+                        enabled = !saving,
+                        maxLines = 6,
+                    )
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !saving, onClick = { editingMessage = null }) { Text("انصراف") }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !saving && content.trim() != msg.content.trim() &&
+                        (content.isNotBlank() || !msg.attachments.isNullOrEmpty()),
+                    onClick = {
+                        saving = true
+                        scope.launch {
+                            error = viewModel.editMessage(msg.id, content)
+                            saving = false
+                            if (error == null) editingMessage = null
+                        }
+                    },
+                ) { Text(if (saving) "در حال ذخیره…" else "ذخیره تغییرات") }
+            },
+        )
+    }
+
     // دیالوگ اقدامات پیام (پاسخ، سنجاق، ذخیره، واکنش سریع)
     actionSheetMessage?.let { msg ->
         AlertDialog(
@@ -516,6 +594,17 @@ fun ChatThreadScreen(
             title = { Text("اقدام روی پیام", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (msg.senderId == viewModel.currentUserId &&
+                        (msg.sender?.role == "ADMIN" || msg.sender?.role == "MANAGER")
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                actionSheetMessage = null
+                                editingMessage = msg
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) { Text("ویرایش پیام") }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceEvenly,
@@ -718,6 +807,9 @@ private fun MessageBubble(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    if (!message.editedAt.isNullOrBlank()) {
+                        Text("ویرایش‌شده", style = MaterialTheme.typography.labelSmall, color = textColor)
+                    }
                     val timeLabel = formatIsoTimeFa(message.createdAt)
                     if (timeLabel.isNotBlank()) {
                         Text(
@@ -903,13 +995,40 @@ private fun AttachmentContent(
             }
         }
         else -> {
+            val context = LocalContext.current
+            val scope = rememberCoroutineScope()
+            val saveFile = rememberLauncherForActivityResult(
+                ActivityResultContracts.CreateDocument("application/octet-stream"),
+            ) { uri ->
+                val source = downloadedFile
+                if (uri != null && source != null) {
+                    scope.launch {
+                        val saved = withContext(Dispatchers.IO) {
+                            runCatching {
+                                source.inputStream().use { input ->
+                                    requireNotNull(context.contentResolver.openOutputStream(uri)).use { input.copyTo(it) }
+                                }
+                            }.isSuccess
+                        }
+                        Toast.makeText(context, if (saved) "فایل ذخیره شد" else "ذخیره فایل ناموفق بود", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = if (isMe) Color.White.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surface,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().clickable(enabled = !isDownloading) {
+                    if (downloadedFile == null) onRequestDownload()
+                    else saveFile.launch(att.name ?: "attachment")
+                },
             ) {
+                val action = when {
+                    isDownloading -> "در حال دریافت…"
+                    downloadedFile != null -> "ذخیره در دستگاه"
+                    else -> "دریافت فایل"
+                }
                 Text(
-                    text = "📎 ${att.name ?: "فایل پیوست"} ${att.size.orEmpty()}",
+                    text = "📎 ${att.name ?: "فایل پیوست"} ${att.size.orEmpty()}\n$action",
                     style = MaterialTheme.typography.bodySmall,
                     color = textColor,
                     modifier = Modifier.padding(8.dp),
@@ -1035,12 +1154,20 @@ private fun PendingAttachmentChip(
                 } else {
                     Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(20.dp))
                 }
-            } else {
+            } else if (attachment.type == "audio") {
                 Icon(Icons.Filled.Mic, contentDescription = null, modifier = Modifier.size(20.dp))
+            } else {
+                Icon(Icons.Filled.AttachFile, contentDescription = null, modifier = Modifier.size(20.dp))
             }
-            Column {
+            Column(Modifier.widthIn(max = 180.dp)) {
                 Text(
-                    text = if (attachment.type == "audio") "یادداشت صوتی" else "عکس پیوست",
+                    text = when (attachment.type) {
+                        "audio" -> "یادداشت صوتی"
+                        "image" -> "عکس پیوست"
+                        else -> attachment.name
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                 )

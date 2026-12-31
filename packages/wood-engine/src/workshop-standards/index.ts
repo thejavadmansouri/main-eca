@@ -1,3 +1,5 @@
+import { roomCalibrationSchema } from './room-calibration.js';
+export * from './room-calibration.js';
 import { z } from 'zod';
 import { dimensionsSchema, identifier, nonNegativeMm, positiveMm } from '../validation/geometry-validation.js';
 import { seamPolicySchema } from '../manufacturing/seam-placement.js';
@@ -254,6 +256,7 @@ export const workshopStandardsSchema = z.strictObject({
   supportedCncExportOps: z.array(identifier).optional(),
   calibration: calibrationSchema.optional(),
   cabinetCalc: cabinetCalcSettingsSchema.optional(),
+  roomCalibration: roomCalibrationSchema.optional(),
   isExperimental: z.boolean().optional(),
   standardsVersion: z.number().int().positive().optional(),
 });

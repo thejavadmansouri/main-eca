@@ -1,3 +1,6 @@
+import { cutPanelSolid, profileSolid, validProfile } from './profile-solid';
+import { guideLoops } from './offset-profile';
+import {bendGeometry} from './room-motion';
 import * as THREE from 'three';
 import type {
   AssemblyPlacement3D,
@@ -962,6 +965,7 @@ function addCanvasOutlinesToGroup(
 function addJointAnchorsToGroup(
   parent: THREE.Group,
   anchors: readonly JointAnchor3D[],
+  operations: CanonicalBomItem['cncOps'],
   dimsMm: { widthMm: number; heightMm: number; depthMm: number },
   originOffset: THREE.Vector3,
 ): void {
@@ -976,9 +980,10 @@ function addJointAnchorsToGroup(
     }
 
     if (anchor.jointKind === 'HINGE_CUP') {
-      // Standard 35mm hinge cup (radius 17.5mm, depth 12.5mm) on the back face
-      const cupDepth = Math.min(12.5, Math.max(4, dimsMm.depthMm * 0.72));
-      const cupGeom = new THREE.CylinderGeometry(17.5, 17.5, cupDepth, 24);
+      const bore = operations.find(op => op.hardware === 'hinge' && op.type === 'CIRCULAR_HOLE');
+      const cupDepth = bore ? Number(bore.depthMm) : Math.min(12.5, Math.max(4, dimsMm.depthMm * 0.72));
+      const diameterMm = bore ? Number(bore.diameterMm) : 35;
+      const cupGeom = new THREE.CylinderGeometry(diameterMm/2, diameterMm/2, cupDepth, 32);
       const cupMat = new THREE.MeshStandardMaterial({
         color: JOINT_COLORS.HINGE_CUP,
         roughness: 0.35,
@@ -993,9 +998,10 @@ function addJointAnchorsToGroup(
         anchor.localPosMm.z + originOffset.z - normalVec.z * (cupDepth * 0.3),
       );
       cupMesh.userData = {
+        engineeringOnly: !!bore,
         jointKind: 'HINGE_CUP',
         anchorId: anchor.anchorId,
-        diameterMm: 35,
+        diameterMm,
         cupDepthMm: cupDepth,
       };
       parent.add(cupMesh);
@@ -1122,6 +1128,12 @@ function buildPlacementNode(
   draft?: StudioDraft,
   activeFaceId?: string | null,
 ): THREE.Group {
+  // The mesh and its guides inherit the node's rotation. Convert world axes
+  // back to the local cut face before drawing a mounted board's markings.
+  const mounted = compiledRow.kind === 'FLAT_PANEL' && placement.partKey === 'panel' &&
+    (placement.rotationRad.x !== 0 || placement.rotationRad.y !== 0);
+  const localGrain = mounted && placement.grainAxis === 'Z'
+    ? (placement.rotationRad.x ? 'Y' : 'X') : placement.grainAxis;
   const group = new THREE.Group();
   group.name = placement.pieceInstanceId;
   // Strictly honor rotationOrder 'XYZ' and RIGHT_HANDED_Y_UP_MM
@@ -1175,7 +1187,9 @@ function buildPlacementNode(
     placement.partId,
     placement.partKey,
   );
+  group.userData.faceOrientation = matchedParametricPartPre?.orientation;
   const partMeta = (matchedParametricPartPre?.metadata ?? {}) as Record<string, unknown>;
+  if(typeof partMeta.roomYaw==='number') group.rotation.y=partMeta.roomYaw*Math.PI/180;
   const archContourMeta = partMeta.archContour as
     | { chordMm?: number; sagittaMm?: number; archShape?: string }
     | undefined;
@@ -1219,7 +1233,9 @@ function buildPlacementNode(
     group.userData.isColumnBodyStave = true;
   }
 
-  if (matchedSnapshotPlate?.vertices && matchedSnapshotPlate.vertices.length >= 3) {
+  if(partMeta.doorBend && matchedParametricPartPre?.semanticRole==='DOOR'){
+    geometry=bendGeometry(matchedParametricPartPre.dimsMm.widthMm,heightMm,depthMm,partMeta.doorBend);
+  }else if (matchedSnapshotPlate?.vertices && matchedSnapshotPlate.vertices.length >= 3) {
     geometry = buildPolygonPlateGeometry(matchedSnapshotPlate.vertices, depthMm);
   } else if (matchedFilletedArc) {
     const arcRadius =
@@ -1288,6 +1304,13 @@ function buildPlacementNode(
       curvatureDirection,
       arcSign,
     });
+  } else if (draftRow?.kind === 'FLAT_PANEL' && placement.partKey === 'panel' && validProfile(draftRow.spec.panelOutlineMm)) {
+    const features = extractRowOrFaceFeatures(draftRow, 'front', placement.partId, placement.partKey);
+    const solved = solveFaceFeatures({ panelWidthMm:widthMm, panelHeightMm:heightMm, panelThicknessMm:depthMm, features });
+    geometry = buildExtrudedPanelGeometryWithFeatures(widthMm,heightMm,depthMm,solved,[],draftRow.spec.panelOutlineMm);
+    group.userData.solvedFaceFeatures = solved;
+  } else if (validProfile(partMeta.reliefContourMm)) {
+    geometry = profileSolid(partMeta.reliefContourMm, widthMm, heightMm, depthMm);
   } else if (archContourMeta && archContourMeta.chordMm && archContourMeta.sagittaMm) {
     geometry = buildArchFasciaGeometry({
       widthMm,
@@ -1326,34 +1349,34 @@ function buildPlacementNode(
         : placement.partKey.startsWith('strip-')
           ? placement.partKey.slice('strip-'.length)
           : 'face-main');
-    const faceFeaturesList = extractRowOrFaceFeatures(
+    const baseFeatures = extractRowOrFaceFeatures(
       draftRow,
       derivedFeatFaceId,
       placement.partId,
       placement.partKey,
     );
-    if (faceFeaturesList.length > 0 && placement.partKind === 'COMPONENT' && !isColumnPlate) {
-      if (matchedParametricPartPre?.orientation === 'HORIZONTAL_BOARD') {
-        const solved = solveFaceFeatures({
-          panelWidthMm: widthMm,
-          panelHeightMm: depthMm,
-          panelThicknessMm: heightMm,
-          features: faceFeaturesList,
-        });
-        geometry = buildExtrudedPanelGeometryWithFeatures(widthMm, depthMm, heightMm, solved);
-        geometry.rotateX(-Math.PI / 2);
-        group.userData.solvedFaceFeatures = solved;
-        group.userData.solvedFeaturesHorizontal = true;
-      } else {
-        const solved = solveFaceFeatures({
-          panelWidthMm: widthMm,
-          panelHeightMm: heightMm,
-          panelThicknessMm: depthMm,
-          features: faceFeaturesList,
-        });
-        geometry = buildExtrudedPanelGeometryWithFeatures(widthMm, heightMm, depthMm, solved);
-        group.userData.solvedFaceFeatures = solved;
-      }
+    const faceFeaturesList=[...baseFeatures];
+    for(const op of bomItem?.cncOps??[]){
+      if(op.utility && op.type==="CUSTOM_POLYGON" && validProfile(op.vertices))
+        faceFeaturesList.push({kind:"CUSTOM_POLYGON",id:String(op.opId),face:"FRONT",through:true,vertices:op.vertices});
+    }
+    const drills=(bomItem?.cncOps??[]).filter(op=>op.type==='CIRCULAR_HOLE' &&
+      (op.hardware==='slide'||op.hardware==='hinge'||op.hardware==='fitting'));
+    const profile=validProfile(partMeta.roomOutline)?partMeta.roomOutline:undefined;
+    if ((profile || faceFeaturesList.length || drills.length) && placement.partKind==='COMPONENT' && !isColumnPlate) {
+      const horizontal=matchedParametricPartPre?.orientation==='HORIZONTAL_BOARD';
+      const side=matchedParametricPartPre?.orientation==='VERTICAL_SIDE';
+      const w=side?heightMm:widthMm;
+      const h=horizontal||side?depthMm:heightMm;
+      const t=horizontal?heightMm:side?widthMm:depthMm;
+      const solved=solveFaceFeatures({panelWidthMm:w,panelHeightMm:h,panelThicknessMm:t,features:faceFeaturesList});
+      geometry=buildExtrudedPanelGeometryWithFeatures(w,h,t,solved,drills,profile);
+      if (horizontal) geometry.rotateX(-Math.PI/2);
+      // Local U points up, V points from the drawer front to the rear.
+      if (side) geometry.rotateZ(Math.PI/2).rotateY(-Math.PI/2);
+      group.userData.solvedFaceFeatures=solved;
+      group.userData.solvedFeaturesHorizontal=horizontal;
+      group.userData.solvedFeaturesSide=side;
     } else {
       geometry = new THREE.BoxGeometry(widthMm, heightMm, depthMm);
     }
@@ -1389,8 +1412,9 @@ function buildPlacementNode(
       : placement.materialRole === 'VISIBLE_FACADE' && doorVisuals.ralColorHex
         ? parseInt(doorVisuals.ralColorHex.replace('#', ''), 16)
         : resolveBaseColor(placement, bomItem);
+  const isGlass = matchedParametricPartPre?.isGlass || matchedParametricPartPre?.semanticRole === 'GLASS_INFILL';
   const grainTex =
-    placement.materialRole === 'VISIBLE_FACADE' ? createGrainTexture(placement.grainAxis) : null;
+    !isGlass && placement.materialRole === 'VISIBLE_FACADE' ? createGrainTexture(localGrain) : null;
 
   const material = new THREE.MeshStandardMaterial({
     color: baseColor,
@@ -1411,13 +1435,45 @@ function buildPlacementNode(
     isColumnPlate,
     isColumnBodyStave,
     baseColor,
-    baseOpacity: 1,
+    baseOpacity: isGlass ? 0.22 : 1,
     materialRole: placement.materialRole,
   };
   group.add(mesh);
+  for(const op of bomItem?.cncOps??[]){
+   if(op.type!=="AXIS_BORE")continue;
+   const hor=matchedParametricPartPre?.orientation==="HORIZONTAL_BOARD",side=matchedParametricPartPre?.orientation==="VERTICAL_SIDE";
+   const w=side?heightMm:widthMm,h=hor||side?depthMm:heightMm,t=hor?heightMm:side?widthMm:depthMm;
+   const point=(x:unknown,y:unknown,z:unknown)=>{
+    const u=Number(x)-w/2,v=Number(y)-h/2,d=Number(z)-t/2;
+    return (side?new THREE.Vector3(-d,u,-v):hor?new THREE.Vector3(u,d,-v):new THREE.Vector3(u,v,d)).add(originOffset);
+   };
+   const a=point(op.centerXMm,op.centerYMm,op.entryZMm),b=point(op.endXMm,op.endYMm,op.endZMm);
+   const line=new THREE.Line(new THREE.BufferGeometry().setFromPoints([a,b]),new THREE.LineBasicMaterial({color:0x00668a,depthTest:false,transparent:true}));
+   line.renderOrder=8;line.userData.axisGuide=true;group.add(line);
+  }
+
+  // Guides use the same local U/V axes as the machined face above.
+  const guideData = draftRow?.kind==='FLAT_PANEL' && placement.partKey==='panel' ? draftRow.spec : partMeta;
+  if (guideData.boardOffsets) {
+    const horizontal=matchedParametricPartPre?.orientation==='HORIZONTAL_BOARD';
+    const side=matchedParametricPartPre?.orientation==='VERTICAL_SIDE';
+    const w=side?heightMm:widthMm, h=horizontal||side?depthMm:heightMm;
+    const t=horizontal?heightMm:side?widthMm:depthMm;
+    for (const loop of guideLoops(guideData,w,h,guideData.panelOutlineMm ?? guideData.roomOutline)) {
+      const path=new THREE.BufferGeometry().setFromPoints(loop.map(p=>
+        new THREE.Vector3(p.xMm-w/2,p.yMm-h/2,t/2+0.15)));
+      if (horizontal) path.rotateX(-Math.PI/2);
+      if (side) path.rotateZ(Math.PI/2).rotateY(-Math.PI/2);
+      const guide=new THREE.LineLoop(path,new THREE.LineBasicMaterial({color:0xffc643,depthWrite:false}));
+      guide.position.copy(originOffset);
+      guide.userData.isOffsetGuide=true;
+      guide.raycast=()=>{};
+      group.add(guide);
+    }
+  }
 
   // Subtle edge outline (enhanced in engineering mode or when active stave is selected)
-  const edgesGeom = new THREE.EdgesGeometry(geometry);
+  const edgesGeom = new THREE.EdgesGeometry(geometry, partMeta.doorBend ? 22 : 1);
   const edgeColor = isActiveStave
     ? 0x38bdf8
     : placement.materialRole === 'HIDDEN_SUBSTRUCTURE'
@@ -1511,7 +1567,19 @@ function buildPlacementNode(
 
   // Joint anchors (35mm HINGE_CUP cylinders, MITER, BUTT, BULKHEAD, RIB, STUD, SEAM)
   if (placement.jointAnchors.length > 0) {
-    addJointAnchorsToGroup(group, placement.jointAnchors, placement.dimsMm, originOffset);
+    addJointAnchorsToGroup(group, placement.jointAnchors, bomItem?.cncOps ?? [], placement.dimsMm, originOffset);
+  }
+  for (const op of bomItem?.cncOps ?? []) {
+    if (op.hardware !== 'slide' || op.type !== 'CIRCULAR_HOLE') continue;
+    const side = op.side === 'left' ? -1 : 1;
+    const mark = new THREE.Mesh(new THREE.CircleGeometry(Number(op.diameterMm)/2,24),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide }));
+    mark.rotation.y = side*Math.PI/2;
+    mark.position.set(side*(placement.dimsMm.widthMm/2 + 0.1),
+      Number(op.centerXMm)-placement.dimsMm.heightMm/2, placement.dimsMm.depthMm/2-Number(op.centerYMm));
+    mark.position.add(originOffset);
+    mark.userData = { hardware: 'slide', depthMm: op.depthMm, engineeringOnly: true };
+    group.add(mark);
   }
 
   // Phase 5: 3D Surface Elements (LIGHT_LINER / STEEL_STRIP / FLUTED / KAF_TARASH / CNC_GROOVE) & Independent Accessories
@@ -1610,7 +1678,13 @@ function buildPlacementNode(
 
   const solvedFeat = group.userData.solvedFaceFeatures as SolvedFaceFeaturesResult | undefined;
   if (solvedFeat) {
-    if (group.userData.solvedFeaturesHorizontal) {
+    if (group.userData.solvedFeaturesSide) {
+      const side=new THREE.Group();
+      side.position.copy(originOffset);
+      side.rotation.set(0,-Math.PI/2,Math.PI/2);
+      addFaceFeatureOverlays3D(side,solvedFeat,{widthMm:heightMm,heightMm:depthMm,depthMm:widthMm},new THREE.Vector3());
+      group.add(side);
+    } else if (group.userData.solvedFeaturesHorizontal) {
       const horizOverlayGroup = new THREE.Group();
       horizOverlayGroup.position.copy(originOffset);
       horizOverlayGroup.rotation.x = -Math.PI / 2;
@@ -1627,7 +1701,9 @@ function buildPlacementNode(
   }
 
   // Engineering normal & grain indicators
-  addEngineeringGuides(group, placement, originOffset, bomItem);
+  addEngineeringGuides(group, mounted ? {
+    ...placement, grainAxis: localGrain, frontFaceNormal: { x: 0, y: 0, z: 1 },
+  } : placement, originOffset, bomItem);
 
   return group;
 }
@@ -1674,10 +1750,13 @@ function resolveParametricPart(
   placementPartId?: string,
   placementPartKey?: string,
 ) {
+  // A face name can be shared by several cabinet parts.
+  if (placementPartKey || placementPartId) {
+    const match=asm.parts?.find(p=>p.partKey===placementPartKey || placementPartId?.endsWith('/'+p.partId));
+    if (match) return match;
+  }
   return asm.parts?.find(
     p =>
-      (placementPartKey ? p.partKey === placementPartKey : false) ||
-      (placementPartId ? placementPartId.endsWith(`/${p.partId}`) : false) ||
       p.partId === faceId ||
       p.partKey === faceId ||
       Object.values(p.faces ?? {}).some(f => f?.faceId === faceId),
@@ -1945,59 +2024,39 @@ function buildExtrudedPanelGeometryWithFeatures(
   heightMm: number,
   depthMm: number,
   solved: SolvedFaceFeaturesResult,
+  drills:CanonicalBomItem['cncOps']=[],
+  boundary?:Array<{xMm:number;yMm:number}>,
 ): THREE.BufferGeometry {
-  const halfW = widthMm / 2;
-  const halfH = heightMm / 2;
-  const contour = solved.outerContour;
-  const shape = new THREE.Shape();
-  if (contour.length >= 3) {
-    shape.moveTo(contour[0]!.xMm - halfW, contour[0]!.yMm - halfH);
-    for (let i = 1; i < contour.length; i++) {
-      shape.lineTo(contour[i]!.xMm - halfW, contour[i]!.yMm - halfH);
-    }
-    shape.closePath();
-  } else {
-    shape.moveTo(-halfW, -halfH);
-    shape.lineTo(halfW, -halfH);
-    shape.lineTo(halfW, halfH);
-    shape.lineTo(-halfW, halfH);
-    shape.closePath();
-  }
-
-  for (const h of solved.holes) {
-    if (!h.through) continue;
-    const holePath = new THREE.Path();
-    holePath.absarc(h.centerXMm - halfW, h.centerYMm - halfH, h.radiusMm, 0, Math.PI * 2, true);
-    shape.holes.push(holePath);
-  }
-
-  for (const ro of solved.rectOpenings) {
-    if (!ro.through) continue;
-    const x0 = ro.minXMm - halfW;
-    const x1 = ro.maxXMm - halfW;
-    const y0 = ro.minYMm - halfH;
-    const y1 = ro.maxYMm - halfH;
-    shape.holes.push(createRoundedRectHolePath(x0, y0, x1, y1, ro.cornerRadiusMm ?? 0));
-  }
-
+  const cuts:Parameters<typeof cutPanelSolid>[0]=[];
   for (const poly of solved.polygons) {
-    if (!poly.through || poly.vertices.length < 3) continue;
-    const pp = new THREE.Path();
-    pp.moveTo(poly.vertices[0]!.xMm - halfW, poly.vertices[0]!.yMm - halfH);
-    for (let i = 1; i < poly.vertices.length; i++) {
-      pp.lineTo(poly.vertices[i]!.xMm - halfW, poly.vertices[i]!.yMm - halfH);
-    }
-    pp.closePath();
-    shape.holes.push(pp);
+    if (!poly.hidden && validProfile(poly.vertices)) cuts.push(poly);
   }
-
-  const extrudeGeom = new THREE.ExtrudeGeometry(shape, {
-    depth: Math.max(1, depthMm),
-    bevelEnabled: false,
-    curveSegments: 16,
-  });
-  extrudeGeom.translate(0, 0, -Math.max(1, depthMm) / 2);
-  return extrudeGeom;
+  for (const r of solved.rectOpenings) {
+    if (r.hidden) continue;
+    const path=createRoundedRectHolePath(r.minXMm,r.minYMm,r.maxXMm,r.maxYMm,r.cornerRadiusMm);
+    const points=path.getPoints(24);
+    const vertices=points.filter((p,i)=>!i || p.distanceToSquared(points[i-1]!)>1e-14)
+      .map(p=>({xMm:p.x,yMm:p.y}));
+    if (vertices.length>2 && points[0]!.distanceToSquared(points[points.length-1]!)<1e-14) vertices.pop();
+    cuts.push({...r,vertices});
+  }
+  function circle(x:number,y:number,r:number,depth:number,through:boolean,face:string) {
+    if (![x,y,r,depth].every(Number.isFinite) || r<=0) return;
+    // Chord error <= 0.02 mm for ordinary hardware, with cardinal points exact.
+    const count=Math.min(1024,Math.max(64,4*Math.ceil(Math.PI/(4*Math.acos(1-Math.min(1,0.02/r))))));
+    const vertices=Array.from({length:count},(_,i)=>{
+      const angle=2*Math.PI*i/count;
+      return {xMm:x+r*Math.cos(angle),yMm:y+r*Math.sin(angle)};
+    });
+    cuts.push({vertices,face,depthMm:depth,through});
+  }
+  for (const h of solved.holes) if (!h.hidden)
+    circle(h.centerXMm,h.centerYMm,h.radiusMm,h.depthMm,h.through,h.face);
+  for (const op of drills)
+    circle(Number(op.centerXMm),Number(op.centerYMm),Number(op.diameterMm)/2,Number(op.depthMm),op.through===true,String(op.face));
+  const outer=boundary ?? (solved.outerContour.length>=3?solved.outerContour:undefined);
+  return cutPanelSolid(cuts.filter(c=>c.through || (c.depthMm>0 && c.depthMm<depthMm)),
+    widthMm,heightMm,depthMm,false,outer);
 }
 
 function addFaceFeatureOverlays3D(
@@ -2014,6 +2073,7 @@ function addFaceFeatureOverlays3D(
   // Translucent glass pane inside WINDOW_OPENING (supports cornerRadiusMm)
   for (const ro of solved.rectOpenings) {
     const rMm = ro.cornerRadiusMm ?? 0;
+    if (ro.hidden) continue;
     if (ro.kind === 'WINDOW_OPENING' && ro.through) {
       const glassW = Math.max(4, ro.widthMm - 4);
       const glassH = Math.max(4, ro.heightMm - 4);
@@ -2042,48 +2102,18 @@ function addFaceFeatureOverlays3D(
         originOffset.z,
       );
       group.add(glassMesh);
-    } else if (!ro.through) {
-      const pocketDepth = Math.min(dimsMm.depthMm - 1, Math.max(1, ro.depthMm));
-      const pocketGeom =
-        rMm > 0.05
-          ? new THREE.ExtrudeGeometry(createRoundedRectShape(ro.widthMm, ro.heightMm, rMm), {
-              depth: pocketDepth,
-              bevelEnabled: false,
-              curveSegments: 12,
-            }).translate(0, 0, -pocketDepth / 2)
-          : new THREE.BoxGeometry(ro.widthMm, ro.heightMm, pocketDepth);
-      const pocketMesh = new THREE.Mesh(
-        pocketGeom,
-        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.9 }),
-      );
-      pocketMesh.name = `rect-pocket-${ro.id}`;
-      pocketMesh.userData = { featureId: ro.id, kind: ro.kind, cornerRadiusMm: rMm };
-      const zPos = ro.face === 'BACK' ? backZ + pocketDepth / 2 - 0.2 : frontZ - pocketDepth / 2 + 0.2;
-      pocketMesh.position.set(
-        originOffset.x + (ro.minXMm + ro.widthMm / 2 - halfW),
-        originOffset.y + (ro.minYMm + ro.heightMm / 2 - halfH),
-        zPos,
-      );
-      group.add(pocketMesh);
+    } else if (!ro.through && !ro.hidden) {
+      // Only tint the floor. The opening and side walls belong to the part mesh.
+      const back=ro.face==='BACK';
+      const floor=new THREE.Mesh(new THREE.ShapeGeometry(createRoundedRectShape(ro.widthMm,ro.heightMm,rMm),24),
+        new THREE.MeshStandardMaterial({color:0x665242,roughness:0.9,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1}));
+      floor.name='rect-pocket-'+ro.id;
+      floor.userData={featureId:ro.id,kind:ro.kind,cornerRadiusMm:rMm};
+      if (back) floor.rotation.y=Math.PI;
+      floor.position.set(originOffset.x+ro.minXMm+ro.widthMm/2-halfW,originOffset.y+ro.minYMm+ro.heightMm/2-halfH,
+        back?backZ+ro.depthMm:frontZ-ro.depthMm);
+      group.add(floor);
     }
-  }
-
-  for (const h of solved.holes) {
-    if (h.through) continue;
-    const pocketDepth = Math.min(dimsMm.depthMm - 1, Math.max(1, h.depthMm));
-    const cylGeom = new THREE.CylinderGeometry(h.radiusMm, h.radiusMm, pocketDepth, 20);
-    cylGeom.rotateX(Math.PI / 2);
-    const cylMesh = new THREE.Mesh(
-      cylGeom,
-      new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.9 }),
-    );
-    const zPos = h.face === 'BACK' ? backZ + pocketDepth / 2 - 0.2 : frontZ - pocketDepth / 2 + 0.2;
-    cylMesh.position.set(
-      originOffset.x + (h.centerXMm - halfW),
-      originOffset.y + (h.centerYMm - halfH),
-      zPos,
-    );
-    group.add(cylMesh);
   }
 }
 
@@ -2773,6 +2803,7 @@ export function buildRowGroup3D(
                 arcMesh.name = `${p.partKey}-mesh`;
                 arcMesh.userData = {
                   studioRowId: draftRow.studioRowId,
+                  pieceInstanceId: p.pieceInstanceId,
                   partKind: 'COMPONENT',
                   isPrimaryMesh: true,
                   isCurvedArc: true,
@@ -2795,6 +2826,7 @@ export function buildRowGroup3D(
                 boxMesh.name = `${p.partKey}-mesh`;
                 boxMesh.userData = {
                   studioRowId: draftRow.studioRowId,
+                  pieceInstanceId: p.pieceInstanceId,
                   partKind: 'COMPONENT',
                   isPrimaryMesh: true,
                   partKey: p.partKey,
@@ -2969,9 +3001,10 @@ export function applySceneDisplayMode(
       }
       const xrayThisMesh = xrayBody && Boolean(ud.isColumnBodyStave) && !isEngineering;
       mat.wireframe = isEngineering;
-      mat.transparent = isEngineering || xrayThisMesh;
-      mat.opacity = isEngineering ? 0.35 : xrayThisMesh ? 0.2 : 1;
-      mat.depthWrite = !xrayThisMesh;
+      const baseOpacity = ud.baseOpacity ?? 1;
+      mat.transparent = isEngineering || xrayThisMesh || baseOpacity < 1;
+      mat.opacity = isEngineering ? 0.35 : xrayThisMesh ? 0.2 : baseOpacity;
+      mat.depthWrite = !xrayThisMesh && (isEngineering || baseOpacity === 1);
       mat.needsUpdate = true;
     }
 
@@ -3035,6 +3068,8 @@ export function buildStudioScene(
   rootGroup.name = 'studio-root';
   scene.add(rootGroup);
 
+  const assemblyId = (r: CompiledStudioRow) =>
+    r.placements3D.find(p => p.parentAssemblyId?.startsWith('board:'))?.parentAssemblyId;
   let targetRows: CompiledStudioRow[];
   if (scope === 'whole_order') {
     targetRows = plan.rows;
@@ -3043,13 +3078,14 @@ export function buildStudioScene(
       (options.activeRowId
         ? plan.rows.find(r => r.studioRowId === options.activeRowId)
         : undefined) ?? plan.rows[0];
-    targetRows = active ? [active] : [];
+    const group = active && assemblyId(active);
+    targetRows = group ? plan.rows.filter(r => assemblyId(r) === group) : active ? [active] : [];
   }
 
   const rowGroups: THREE.Group[] = [];
   let placementCount = 0;
   let componentCount = 0;
-  let cursorX = 0;
+  const units = new Map<string, THREE.Group[]>();
 
   for (let i = 0; i < targetRows.length; i++) {
     const compiledRow = targetRows[i]!;
@@ -3077,21 +3113,26 @@ export function buildStudioScene(
       }
     }
 
-    if (scope === 'whole_order' && targetRows.length > 1) {
-      const localBox = new THREE.Box3().setFromObject(rowGroup);
-      if (!localBox.isEmpty()) {
-        const minX = localBox.min.x;
-        if (i > 0) {
-          rowGroup.position.x = cursorX - minX;
-        }
-        cursorX = rowGroup.position.x + localBox.max.x + rowGapMm;
-      }
+    if (scope === 'whole_order') {
+      const key = assemblyId(compiledRow) ?? 'row:' + compiledRow.studioRowId;
+      if (!units.has(key)) units.set(key, []);
+      units.get(key)!.push(rowGroup);
     }
 
     rootGroup.add(rowGroup);
     rowGroups.push(rowGroup);
   }
 
+  // A mounted set occupies a single slot even if its rows are interleaved.
+  let cursorX: number | undefined;
+  for (const unit of units.values()) {
+    const box = new THREE.Box3();
+    for (const group of unit) box.expandByObject(group);
+    if (box.isEmpty()) continue;
+    const offset = cursorX === undefined ? 0 : cursorX - box.min.x;
+    for (const group of unit) group.position.x += offset;
+    cursorX = box.max.x + offset + rowGapMm;
+  }
   applySceneDisplayMode(rootGroup, displayMode, explosionPct);
 
   const bounds = new THREE.Box3().setFromObject(rootGroup);
@@ -3109,6 +3150,9 @@ export function buildStudioScene(
   const maxSpan = Math.max(1200, boundsSize.x * 1.8, boundsSize.z * 1.8);
   const grid = new THREE.GridHelper(maxSpan, 24, 0x3d414a, 0x2a2d34);
   grid.position.set(boundsCenter.x, 0, boundsCenter.z);
+  // Grid lines at Y=0 must not mask the lower selection edge in front view.
+  grid.material.depthWrite = false;
+  grid.renderOrder = -1;
   scene.add(grid);
 
   return {

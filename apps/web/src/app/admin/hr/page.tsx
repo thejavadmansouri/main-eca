@@ -1,5 +1,7 @@
 "use client";
 
+import { PayaReviewDialog } from "./paya-review-dialog";
+import { requestPayaExport } from "./paya-export";
 import { usePageTab } from "@/hooks/use-page-tab";
 import * as React from "react";
 import Link from "next/link";
@@ -96,6 +98,7 @@ import { EmployeeDialog } from "./employee-dialog";
 import { DecreeDialog } from "./decree-dialog";
 import { DecreePrintDialog } from "./decree-print-dialog";
 import { PayslipPrintDialog } from "./payslip-print-dialog";
+import { ReverseSalaryDialog } from "./reverse-salary-dialog";
 import { EditSlipDialog } from "./edit-slip-dialog";
 import { PayrollSettingsDialog } from "./payroll-settings-dialog";
 import { LeavesTab } from "./leaves-tab";
@@ -185,6 +188,7 @@ export default function HrPage() {
 
   // دیالوگ‌های فیش حقوقی
   const [printSlip, setPrintSlip] = React.useState<PayrollSlipRow | null>(null);
+  const [returnSlip, setReturnSlip] = React.useState<PayrollSlipRow | null>(null);
   const [editingSlip, setEditingSlip] = React.useState<PayrollSlipRow | null>(null);
   const [isCalcSlipOpen, setIsCalcSlipOpen] = React.useState(false);
   const [selectedEmployeeForSlip, setSelectedEmployeeForSlip] = React.useState<string>("");
@@ -238,7 +242,11 @@ export default function HrPage() {
     if (!effectivePeriodId) return;
     setIsDownloadingPaya(true);
     try {
-      const res = await getPayaPaymentFile(effectivePeriodId);
+      const res = await requestPayaExport(
+        previousId => getPayaPaymentFile(effectivePeriodId, previousId),
+        message => window.confirm(message),
+      );
+      if (!res) return;
       triggerDownload(res.csvContent, res.fileName, "text/csv;charset=utf-8");
       toast({
         title: "فایل واریز گروهی شبا (پایا) دانلود شد",
@@ -247,7 +255,7 @@ export default function HrPage() {
           (res.skippedPaidCount && res.skippedPaidCount > 0
             ? ` (${toFa(res.skippedPaidCount)} فیش پرداخت‌شده قبلی حذف شد)`
             : "") +
-          (res.missingIbanCount > 0 ? ` (توجه: ${toFa(res.missingIbanCount)} نفر فاقد شماره شبا بودند)` : ""),
+          (res.missingIbanCount > 0 ? ` (توجه: ${toFa(res.missingIbanCount)} نفر شبای معتبر نداشتند و به فایل اضافه نشدند)` : ""),
       });
     } catch (err: any) {
       toast({
@@ -1402,7 +1410,10 @@ export default function HrPage() {
                   <strong className="text-emerald-700 dark:text-emerald-300 text-sm font-black">{money(activePeriod.totalNetPay)}</strong>
                 </div>
 
-                <div className="flex items-center gap-2 mr-auto font-sans">
+                <div className="flex flex-wrap items-center gap-2 mr-auto font-sans">
+                  {["FINALIZED","PAID"].includes(activePeriod.status) && (
+                    <PayaReviewDialog key={activePeriod.id} year={activePeriod.year} month={activePeriod.month} />
+                  )}
                   <Button
                     size="sm"
                     variant="outline"
@@ -1419,9 +1430,9 @@ export default function HrPage() {
                     size="sm"
                     variant="outline"
                     onClick={handleDownloadPayaFile}
-                    disabled={isDownloadingPaya || slips.length === 0}
+                    disabled={isDownloadingPaya || activePeriod.status !== "FINALIZED" || !slips.some(s => s.status === "CONFIRMED" && s.netPayable > 0)}
                     className="h-8.5 text-xs font-bold gap-1.5 border-emerald-500/40 text-emerald-700 hover:bg-emerald-500/10 shadow-2xs"
-                    title="دانلود فایل CSV شبا جهت واریز گروهی بانک (پایا/ساتنا)"
+                    title={activePeriod.status !== "FINALIZED" ? "ابتدا دوره را نهایی کنید" : "دانلود فایل پایا برای فیش‌های تأییدشده و پرداخت‌نشده"}
                   >
                     <CreditCard className="size-3.5" />
                     {isDownloadingPaya ? "در حال ایجاد..." : "فایل واریز شبا (پایا)"}
@@ -1533,6 +1544,10 @@ export default function HrPage() {
                           </td>
                           <td className="py-3 px-3 text-center">
                             <div className="flex items-center justify-center gap-1.5">
+                              {user?.role === "ADMIN" && slip.status === "PAID" && slip.voucherId && (
+                                <Button variant="outline" size="sm" className="h-7 text-xs text-destructive"
+                                  onClick={() => setReturnSlip(slip)}>برگشت پرداخت</Button>
+                              )}
                               <Button
                                 variant="outline"
                                 size="sm"
@@ -1623,6 +1638,7 @@ export default function HrPage() {
       />
 
       {/* ۴.۱ مودال تنظیم و ویرایش دقیق جزئیات فیش حقوقی */}
+      {returnSlip && <ReverseSalaryDialog slip={returnSlip} close={() => setReturnSlip(null)} />}
       <EditSlipDialog
         slip={editingSlip}
         open={!!editingSlip}

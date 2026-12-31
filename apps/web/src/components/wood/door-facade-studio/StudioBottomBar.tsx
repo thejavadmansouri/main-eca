@@ -24,6 +24,7 @@ import { StudioOrderSummaryDialog } from './StudioOrderSummaryTable';
 import { useStudioStore } from './studio-store';
 
 export interface StudioBottomBarProps {
+  showNestingButton?: boolean;
   onEnterNesting?: () => void;
   onOpenConvertOrder?: () => void;
   projectTitle?: string;
@@ -33,6 +34,7 @@ export interface StudioBottomBarProps {
 }
 
 export function StudioBottomBar({
+  showNestingButton = true,
   onEnterNesting,
   onOpenConvertOrder,
   projectTitle,
@@ -240,7 +242,7 @@ export function StudioBottomBar({
           </button>
         </CadTip>
 
-        <CadTip label="ارسال قطعات به چیدمان و برش ورق (Nesting)" side="top">
+        {showNestingButton && onEnterNesting && <CadTip label="ارسال قطعات به چیدمان و برش ورق (Nesting)" side="top">
           <button
             type="button"
             disabled={summary.blockedCount > 0 || summary.nestingPartsCount === 0}
@@ -250,7 +252,7 @@ export function StudioBottomBar({
             <span>ورود به چیدمان</span>
             <ArrowLeft className="h-3 w-3" />
           </button>
-        </CadTip>
+        </CadTip>}
       </div>
 
       <StudioOrderSummaryDialog

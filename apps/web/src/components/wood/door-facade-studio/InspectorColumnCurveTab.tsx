@@ -351,7 +351,7 @@ function makeDefaultSkin(method: Skin["method"]): Skin {
   return { method: "SEGMENTED_FACETED", segmentCount: 6, segmentThicknessMm: 18 };
 }
 
-export function InspectorColumnCurveTab() {
+export function InspectorColumnCurveTab({ compact = false }: { compact?: boolean } = {}) {
   const draft = useStudioStore((s) => s.draft);
   const activeRowId = useStudioStore((s) => s.activeRowId);
   const activeFaceId = useStudioStore((s) => s.activeFaceId);
@@ -426,6 +426,7 @@ export function InspectorColumnCurveTab() {
 
       {activeRow.kind === "CURVE_ARCH" && (
         <CurveArchSpecEditor
+          compact={compact}
           row={activeRow}
           displayUnit={displayUnit}
           standards={draft.workshopStandards}
@@ -2673,6 +2674,7 @@ function CompositeColumnEditor({
 // ============================================================================
 
 interface CurveArchSpecEditorProps {
+  compact?: boolean;
   row: { studioRowId: string; spec: Record<string, unknown> };
   displayUnit: StudioDisplayUnit;
   standards?: WorkshopStandards;
@@ -2682,6 +2684,7 @@ interface CurveArchSpecEditorProps {
 }
 
 function CurveArchSpecEditor({
+  compact,
   row,
   displayUnit,
   standards,
@@ -2926,7 +2929,7 @@ function CurveArchSpecEditor({
   return (
     <div className="space-y-2.5 text-[#f3f4f6]">
       {/* Quick Workshop Arch / Hood / Coffee-Bar Preset Strip */}
-      <div className={cn("space-y-2 rounded-lg border p-2.5", CAD_THEME.cardBg)}>
+      {!compact && <div className={cn("space-y-2 rounded-lg border p-2.5", CAD_THEME.cardBg)}>
         <div className="flex items-center justify-between">
           <span className="flex items-center gap-1.5 text-[11px] font-semibold text-[#f3f4f6]">
             <Sparkles className="size-3.5 text-[#38bdf8]" />
@@ -2960,7 +2963,7 @@ function CurveArchSpecEditor({
             </button>
           ))}
         </div>
-      </div>
+      </div>}
 
       {/* Curve Kind & Skin Method */}
       <div className={cn("space-y-2 rounded-lg border p-2.5", CAD_THEME.cardBg)}>

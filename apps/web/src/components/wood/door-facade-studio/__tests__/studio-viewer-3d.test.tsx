@@ -1,5 +1,6 @@
 import * as React from 'react';
 import * as THREE from 'three';
+import type { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
@@ -21,6 +22,7 @@ import {
   StudioViewer3D,
 } from '../StudioViewer3D';
 import { StudioViewer3DLazy } from '../StudioViewer3DLazy';
+import { createPieceHover, findPickedPiece, outlinePickedPiece, pieceInstance } from '../picked-part-outline';
 import { createDefaultStudioDraft, useStudioStore } from '../studio-store';
 
 function makeVerifiedStandards() {
@@ -365,6 +367,103 @@ describe('2.5 Lazy-Loaded Real Three.js 3D Viewer & Scene Builder', () => {
 
     disposeThreeHierarchy(built53.scene);
     disposeThreeHierarchy(builtDouble.scene);
+  });
+
+  it('previews only the latest pointer target per frame and keeps the selected copy blue', () => {
+    vi.useFakeTimers();
+    const a = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+    const b = a.clone();
+    const selected = outlinePickedPiece(a);
+    const draw = vi.fn();
+    const hit = vi.fn((e: PointerEvent) => e.clientX > 10 ? b : null);
+    const hover = createPieceHover(hit, draw);
+    const move = (clientX: number) => hover.move(new PointerEvent('pointermove', { clientX }));
+    try {
+      move(0);
+      move(20);
+      vi.advanceTimersToNextFrame();
+      expect(hit).toHaveBeenCalledOnce();
+      const blue = a.children[0] as LineSegments2;
+      const yellow = b.children[0] as LineSegments2;
+      expect(blue.material.color.getHex()).toBe(0x2997ff);
+      expect(yellow.material.color.getHex()).toBe(0xffd45e);
+      expect(yellow.userData.isSelectionOutline).toBe(true);
+      move(21);
+      vi.advanceTimersToNextFrame();
+      expect(b.children[0]).toBe(yellow);
+      expect(draw).toHaveBeenCalledOnce();
+      move(0);
+      vi.advanceTimersToNextFrame();
+      expect(b.children).toHaveLength(0);
+      expect(a.children[0]).toBe(blue);
+    } finally {
+      hover.clear();
+      selected();
+      disposeThreeHierarchy(a);
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels pending hover on leave and ignores dragging and touch input', () => {
+    vi.useFakeTimers();
+    const hit = vi.fn(() => null);
+    const hover = createPieceHover(hit, vi.fn());
+    try {
+      hover.move(new PointerEvent('pointermove'));
+      hover.clear();
+      vi.advanceTimersToNextFrame();
+      hover.move(new PointerEvent('pointermove', { buttons: 1 }));
+      vi.advanceTimersToNextFrame();
+      hover.move(new PointerEvent('pointermove', { pointerType: 'touch' }));
+      vi.advanceTimersToNextFrame();
+      expect(hit).not.toHaveBeenCalled();
+    } finally {
+      hover.clear();
+      vi.useRealTimers();
+    }
+  });
+
+  it('outlines only one physical copy, keeps its finish, and releases the overlay on clear', () => {
+    const draft = makeViewerTestDraft();
+    const door = draft.rows[0]!;
+    door.quantity = 2;
+    const plan = compileStudioDraftToOrderPlan(draft, { orderId: 'ORD-VIEWER-3D-TEST' });
+    const built = buildStudioScene(plan, { draft, activeRowId: door.studioRowId });
+    const panels = built.rowGroups[0]!.children.filter(c => c.userData.partKey === 'panel');
+    expect(panels).toHaveLength(2);
+    const pick = { rowId: door.studioRowId, partKey: 'panel', instance: pieceInstance(panels[1]!) };
+    const piece = findPickedPiece(built.rootGroup, pick)!;
+    expect(piece).toBe(panels[1]);
+    expect(findPickedPiece(built.rootGroup, { ...pick, rowId: 'another' })).toBeUndefined();
+    const primary = piece.children.find(c => c.userData.isPrimaryMesh) as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+    const finish = primary.material.color.getHex();
+    const edge = piece.children.find(c => c.userData.isEdgeOutline)!;
+    const clear = outlinePickedPiece(piece);
+    const line = edge.children[0] as THREE.Mesh;
+    expect(line).toBeDefined();
+    expect(panels[0]!.children.find(c => c.userData.isEdgeOutline)!.children).toHaveLength(0);
+    const dispose = vi.spyOn(line.geometry, 'dispose');
+    const hits: THREE.Intersection[] = [];
+    line.raycast(new THREE.Raycaster(), hits);
+    expect(hits).toHaveLength(0);
+    applySceneDisplayMode(built.rootGroup, 'exploded', 60);
+    expect(primary.material.color.getHex()).toBe(finish);
+    expect(line.parent).toBe(edge);
+    clear();
+    expect(edge.children).toHaveLength(0);
+    expect(dispose).toHaveBeenCalledOnce();
+    disposeThreeHierarchy(built.scene);
+  });
+
+  it('outlines a composite mesh without prebuilt edges and leaves its geometry intact', () => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(50, 80, 16), new THREE.MeshStandardMaterial());
+    const original = vi.spyOn(mesh.geometry, 'dispose');
+    const clear = outlinePickedPiece(mesh);
+    expect(mesh.children).toHaveLength(1);
+    clear();
+    expect(mesh.children).toHaveLength(0);
+    expect(original).not.toHaveBeenCalled();
+    disposeThreeHierarchy(mesh);
   });
 
   it('applies Exploded View offsets along explosionVector and Engineering wireframe/markers cleanly', () => {

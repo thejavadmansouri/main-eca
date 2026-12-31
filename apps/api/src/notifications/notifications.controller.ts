@@ -32,6 +32,7 @@ import {
   CreateNotificationDto,
   CreateProjectGroupAssetDto,
   DismissSidebarAlertsDto,
+  EditMessageDto,
   GlobalAlertHideDto,
   GlobalAlertRestoreDto,
   MessageQueryDto,
@@ -339,6 +340,17 @@ export class NotificationsController {
     return this.service.updateConversationMute(req.user.userId, dto);
   }
 
+  @Patch('messages/:id')
+  @UseGuards(RolesGuard)
+  @Roles(Role.ADMIN, Role.MANAGER)
+  editMessage(
+    @Req() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: EditMessageDto,
+  ) {
+    return this.service.editMessage(req.user.userId, id, dto.content, this.actorFromRequest(req));
+  }
+
   /**
    * آپلود فایل پیوست (multipart، فیلد `file`).
    * فایل روی دیسک-private می‌نشیند و فقط متادیتا در DB ذخیره می‌شود؛ پاسخ
@@ -346,7 +358,8 @@ export class NotificationsController {
    */
   @Post('messages/attachments')
   @UseInterceptors(
-    FileInterceptor('file', { limits: { fileSize: CHAT_UPLOAD_MAX_BYTES } }),
+    // Busboy emits "limit" at equality. Allow exactly 10 MiB, as storeChatFile does.
+    FileInterceptor('file', { limits: { fileSize: CHAT_UPLOAD_MAX_BYTES + 1 } }),
   )
   uploadChatAttachment(
     @Req() req: any,

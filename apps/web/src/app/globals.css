@@ -1,6 +1,8 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "../components/wood/door-facade-studio/workspace/workspace.css";
 
+@import "../components/wood/door-facade-studio/room.css";
 @custom-variant dark (&:is(.dark *));
 
 /*

@@ -42,6 +42,8 @@ import {
   convertOrderPartsToFreeformParts,
   type UnsupportedCncGeometry,
 } from "./cnc-order-parts";
+import { buildArtcamReviewFiles, checkArtcamOrder, type ReviewProject } from "./artcam-review";
+import { projectSheetOperations } from "./sheet-operations";
 import type { RawPartItem } from "./edge-deduction";
 
 const SHAPE_LABELS: Record<FreeformShapeKind, string> = {
@@ -64,6 +66,7 @@ const PROVENANCE_LABELS: Record<FreeformGeometryProvenance, string> = {
 };
 
 interface FreeformNestingWorkspaceProps {
+  reviewProject?: ReviewProject;
   orderName?: string;
   /** ردیف‌های واقعی سفارش جاری؛ وقتی از NestingPanel باز می‌شود ارسال می‌شود. */
   orderParts?: RawPartItem[];
@@ -73,6 +76,7 @@ interface FreeformNestingWorkspaceProps {
 }
 
 export function FreeformNestingWorkspace({
+  reviewProject,
   orderName = "پروژه نستینگ CNC",
   orderParts,
   sourceOrderId,
@@ -96,7 +100,8 @@ export function FreeformNestingWorkspace({
     propSheetHeightMm && propSheetHeightMm > 0 ? propSheetHeightMm : 1220,
   );
   const [edgeClearanceMm, setEdgeClearanceMm] = React.useState(10);
-  const [minSeparationMm, setMinSeparationMm] = React.useState(8);
+  const minCutter=reviewProject?.calibration?.cutter??0;
+  const [minSeparationMm, setMinSeparationMm] = React.useState(minCutter||8);
   const [rotationStepDeg, setRotationStepDeg] = React.useState(90);
 
   const [parts, setParts] = React.useState<FreeformPartInput[]>(
@@ -130,6 +135,10 @@ export function FreeformNestingWorkspace({
         count: p.count,
         allowRotation: p.allowRotation,
         vertices: p.vertices,
+        material: p.material,
+        materialId: p.materialId,
+        materialProductId: p.materialProductId,
+        thicknessMm: p.thicknessMm,
       })),
     });
   }, [orderConversion, sourceOrderId]);
@@ -177,6 +186,51 @@ export function FreeformNestingWorkspace({
 
   const safeSheetIdx = activeSheetIdx < result.sheets.length ? activeSheetIdx : 0;
   const activeSheet = result.sheets[safeSheetIdx] || result.sheets[0] || null;
+
+  const [showOperations, setShowOperations] = React.useState(true);
+  const needsReview = !!reviewProject;
+  const review = React.useMemo(() => needsReview && orderParts && orderConversion
+    ? checkArtcamOrder(result, orderParts, orderConversion) : undefined,
+    [result, orderParts, orderConversion, needsReview]);
+  const [packing, setPacking] = React.useState(false);
+  const exportReviewPack = async () => {
+    if (!reviewProject || !review || review.issues.length || packing) return;
+    setPacking(true);
+    try {
+      const files = await buildArtcamReviewFiles(review, reviewProject);
+      triggerBinaryDownload("artcam-review-r" + reviewProject.revision + ".zip", buildZipArchive(files));
+    } catch {
+      toast.error("بسته ساخته نشد. مرزهای بسته و عملیات ورق‌ها را بررسی کنید.");
+    } finally {
+      setPacking(false);
+    }
+  };
+  const { operations, skipped } = React.useMemo(
+    () => review?.sheets[safeSheetIdx] ?? (activeSheet
+      ? projectSheetOperations(activeSheet, orderParts ?? []) : { operations: [], skipped: [] }),
+    [review, safeSheetIdx, activeSheet, orderParts],
+  );
+  const operationGroups = React.useMemo(() => {
+    const groups = new Map<string, { op: typeof operations[number]; count: number }>();
+    operations.forEach((op, index) => {
+      const key = op.drill
+        ? JSON.stringify([op.pieceId, op.drill.kind, op.drill.face, op.drill.diameter, op.depth])
+        : String(index);
+      const existing = groups.get(key);
+      if (existing) existing.count++;
+      else groups.set(key, { op, count: 1 });
+    });
+    return Array.from(groups.values());
+  }, [operations]);
+  const exportReview = async () => {
+    if (!activeSheet || skipped.length) return;
+    try {
+      const file = await buildFreeformSheetDxf(activeSheet, {}, operations);
+      triggerTextDownload(file.filename, file.content);
+    } catch {
+      toast.error("فایل بازبینی ساخته نشد. هندسهٔ ورق را بررسی کنید.");
+    }
+  };
 
   const handleAddShape = () => {
     const safeW = Number.isFinite(newW) && newW > 0 ? newW : 100;
@@ -244,7 +298,7 @@ export function FreeformNestingWorkspace({
   };
 
   const handleExportAllZip = async () => {
-    if (!result.sheets.length) return;
+    if (!result.sheets.length || review?.issues.length) return;
     const files = await buildFreeformZipFiles(result);
     const zipBytes = buildZipArchive(files.map((f) => ({ name: f.filename, content: f.content })));
     triggerBinaryDownload(`kardo-freeform-dxf-${result.totalSheets}sheets.zip`, zipBytes);
@@ -314,11 +368,11 @@ export function FreeformNestingWorkspace({
             variant="outline"
             size="sm"
             onClick={handleExportAllZip}
-            disabled={!result.sheets.length}
+            disabled={!result.sheets.length || !!review?.issues.length}
             className="text-xs rounded-xl gap-1.5"
           >
             <Archive className="size-3.5" />
-            ZIP همه ورق‌ها
+            {review ? "ZIP فقط مرز قطعات" : "ZIP همه ورق‌ها"}
           </Button>
           <Button
             type="button"
@@ -332,6 +386,33 @@ export function FreeformNestingWorkspace({
           </Button>
         </div>
       </div>
+
+      {review && orderConversion && (
+        <section data-testid="review-check" className="rounded-xl border border-slate-700 bg-[#152735] p-3 text-xs text-slate-100">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 leading-6">
+              <h3 className="font-semibold text-teal-200">بازبینی ArtCAM</h3>
+              <span>{toFa(review.matched)} از {toFa(review.required)} قطعه</span>
+              <span>{toFa(review.operationCount)} عملیات</span>
+              <span>{toFa(review.sheets.length)} فایل DXF و فهرست قطعات</span>
+            </div>
+            <Button type="button" data-testid="review-zip" onClick={exportReviewPack}
+              disabled={packing || !!review.issues.length}
+              className="gap-2 rounded-lg bg-teal-300 text-xs font-bold text-slate-950 hover:bg-teal-200">
+              <Archive className="size-4"/>{packing ? "در حال ساخت…" : "ZIP بازبینی ArtCAM"}
+            </Button>
+          </div>
+          {review.issues.length > 0 && <div role="status" className="mt-2 border-t border-slate-600 pt-2 leading-6 text-amber-200">
+            {review.issues.map(issue => <p key={issue} className="break-words">{issue}</p>)}
+            {parts.filter(p => p.sourcePartId).length !== orderConversion.parts.length &&
+              <button type="button" data-testid="review-restore" className="mt-1 rounded border border-teal-700 px-2 text-teal-200"
+                onClick={() => {
+                  setParts(prev => [...orderConversion.parts, ...prev.filter(p => !p.sourcePartId)]);
+                  setActiveSheetIdx(0);
+                }}>بازیابی قطعات پروژه</button>}
+          </div>}
+        </section>
+      )}
 
       {unsupportedParts.length > 0 && (
         <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-xs space-y-2 text-rose-700 dark:text-rose-300">
@@ -370,7 +451,7 @@ export function FreeformNestingWorkspace({
               </label>
               <label className="space-y-1">
                 <span className="text-[10px] text-muted-foreground">فاصله ابزار (mm)</span>
-                <Input type="number" min={0} value={minSeparationMm} onChange={(e) => { const n = Number(e.target.value); setMinSeparationMm(Number.isFinite(n) ? Math.max(0, n) : 0); }} className="h-8 text-xs font-mono" />
+                <Input type="number" min={minCutter} step={0.1} value={minSeparationMm} onChange={(e) => { const n = Number(e.target.value); setMinSeparationMm(Number.isFinite(n) ? Math.max(minCutter, n) : minCutter); }} className="h-8 text-xs font-mono" />
               </label>
               <label className="space-y-1">
                 <span className="text-[10px] text-muted-foreground">حاشیه دور (mm)</span>
@@ -435,6 +516,8 @@ export function FreeformNestingWorkspace({
                     type="button"
                     variant="ghost"
                     size="icon"
+                    aria-label={"حذف از چیدمان · " + p.name}
+                    data-testid="remove-sheet-part"
                     onClick={() => setParts((prev) => prev.filter((_, i) => i !== idx))}
                     className="size-7 text-destructive"
                   >
@@ -490,10 +573,12 @@ export function FreeformNestingWorkspace({
                   type="button"
                   size="sm"
                   variant={idx === safeSheetIdx ? "default" : "outline"}
+                  data-testid={"cnc-sheet-"+s.sheetNumber}
+                  aria-pressed={idx === safeSheetIdx}
                   onClick={() => setActiveSheetIdx(idx)}
                   className="text-xs rounded-xl"
                 >
-                  ورق {toFa(s.sheetNumber)} ({toFa(s.efficiency)}%)
+                  ورق {toFa(s.sheetNumber)} {s.stock?.thicknessMm ? "· " + toFa(s.stock.thicknessMm) + " میلی‌متر" : ""} ({toFa(s.efficiency)}%)
                 </Button>
               ))}
             </div>
@@ -505,6 +590,40 @@ export function FreeformNestingWorkspace({
                 <span>ورق شماره {toFa(activeSheet.sheetNumber)} — {activeSheet.widthMm}×{activeSheet.heightMm} mm</span>
                 <span className="font-mono text-emerald-400">{toFa(activeSheet.parts.length)} شکل · راندمان {toFa(activeSheet.efficiency)}%</span>
               </div>
+              {activeSheet.stock?.material && <p data-testid="sheet-stock" className="break-words text-xs text-teal-200">
+                {activeSheet.stock.material} · ضخامت {activeSheet.stock.thicknessMm ? toFa(activeSheet.stock.thicknessMm) + " میلی‌متر" : "نامشخص"}
+              </p>}
+              {activeSheet.parts.length > 0 && (
+                <div className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs leading-6 text-slate-200">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {operations.length > 0 ? <label className="flex cursor-pointer items-center gap-2 font-semibold">
+                      <input type="checkbox" checked={showOperations} data-testid="toggle-operations"
+                        onChange={event => setShowOperations(event.target.checked)} disabled={!operations.length} />
+                      نمایش عملیات روی ورق
+                    </label> : <span>بازبینی مرزهای بسته</span>}
+                    <Button type="button" data-testid="review-dxf" size="sm" variant="outline"
+                      className="border-sky-700 bg-sky-950 text-sky-100" onClick={exportReview}
+                      disabled={!!skipped.length}>DXF بازبینی ArtCAM</Button>
+                  </div>
+                  {skipped.length > 0 && (
+                    <p role="status" className="text-amber-300">
+                      خروجی بازبینی بسته است. جهت، ابعاد یا نوع عملیات این قطعات قابل نمایش نیست: {skipped.join("، ")}
+                    </p>
+                  )}
+                  {operations.some(op => op.drill?.face === 'BACK') &&
+                    <p className="text-sky-200">سوراخ‌های پشت از نمای رو دیده می‌شوند. ورق در فایل بازبینی برنگشته است.</p>}
+                  {operationGroups.map(({op,count},index) => (
+                    <p key={index} className={op.through ? "text-rose-200" : "text-amber-200"}>
+                      {op.part} · {op.drill
+                        ? <>{toFa(count)} {op.drill.kind === 'hinge' ? 'گازور' : 'سوراخ ریل'} {op.drill.face === 'BACK' ? 'پشت' : 'رو'} · قطر {toFa(op.drill.diameter)}</>
+                        : op.external ? "مرز بیرونی" : op.through ? "برش کامل" : "حفره"}
+                      {' · '}عمق {toFa(op.depth)} · باقی‌مانده {toFa(op.remaining)} میلی‌متر
+                    </p>
+                  ))}
+                  {activeSheet.exclusionZones.length > 0 && <p className="text-amber-200">لایهٔ EXCLUSION_ZONES محل ممنوعه است. برای آن مسیر برش تعریف نکنید.</p>}
+                  <p className="text-slate-300">ArtCAM · <bdi>{activeSheet.widthMm} × {activeSheet.heightMm} mm</bdi> · مبدأ پایین چپ · بدون کادر و نوشته · OP_REVIEW فقط برای بررسی عمق</p>
+                </div>
+              )}
               <svg viewBox={`0 0 ${activeSheet.widthMm} ${activeSheet.heightMm}`} className="w-full h-auto max-h-[500px] block">
                 <rect x="0" y="0" width={activeSheet.widthMm} height={activeSheet.heightMm} fill="#090d16" stroke="#334155" strokeWidth="4" />
                 <rect
@@ -532,6 +651,20 @@ export function FreeformNestingWorkspace({
                   return (
                     <g key={p.id} data-part-id={p.id} data-source-part-id={p.sourcePartId} data-piece-index={p.pieceIndex}>
                       <polygon points={pts} fill={p.color} fillOpacity="0.82" stroke="#ffffff" strokeWidth="2.5" />
+                      {showOperations && operations.filter(op => op.pieceId === p.id).map((op,index) => op.drill ?
+                        <circle key={index} data-testid="sheet-operation" cx={op.drill.center.x} cy={op.drill.center.y}
+                          r={op.drill.diameter/2} stroke={op.drill.face === 'BACK' ? '#7dd3fc' : '#fde047'}
+                          vectorEffect="non-scaling-stroke" strokeWidth={1.5} fill="#020617">
+                          <title>{op.part} · {op.drill.face === 'BACK' ? 'پشت' : 'رو'} · عمق {toFa(op.depth)}</title>
+                        </circle> : (
+                        <polygon key={index} data-testid="sheet-operation"
+                          points={op.vertices.map(v => `${v.x},${v.y}`).join(" ")}
+                          stroke={op.through ? "#fda4af" : "#fde047"} strokeWidth="2"
+                          vectorEffect="non-scaling-stroke" strokeDasharray={op.through ? undefined : "6 3"}
+                          fill="#020617" fillOpacity={op.through ? 0.85 : 0.45}>
+                          <title>{op.part} · {toFa(op.depth)} میلی‌متر</title>
+                        </polygon>
+                      ))}
                       <text x={cx} y={cy} fill="#ffffff" fontSize={Math.max(14, Math.min(26, Math.min(p.bboxWidth, p.bboxHeight) / 6))} fontWeight="bold" textAnchor="middle" dominantBaseline="middle">
                         {p.name}
                       </text>

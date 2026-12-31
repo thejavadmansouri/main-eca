@@ -606,6 +606,12 @@ interface ApiService {
         @Body body: SendChatMessageRequestDto,
     ): ChatMessageDto
 
+    @PATCH("notifications/messages/{id}")
+    suspend fun editChatMessage(
+        @Path("id") id: String,
+        @Body body: Map<String, String>,
+    ): ChatMessageDto
+
     @Multipart
     @POST("notifications/messages/attachments")
     suspend fun uploadChatAttachment(

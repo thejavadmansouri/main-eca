@@ -138,9 +138,11 @@ describe("Phase 5 — single-part editing in parametric assembly (full chain + r
       thicknessMm: 25,
     });
 
-    // Reset dims override
+    // KS11 has two equal flexible bays. Reset follows the resized host bay.
     fireEvent.click(screen.getByTestId("part-editor-reset-dims"));
-    expect(findPart(target.partId).dimsMm.widthMm).toBe(origW);
+    const resizedShelfWidth = origW + 120 / 2;
+    expect(findPart(target.partId).dimsMm.widthMm).toBe(resizedShelfWidth);
+    expect(findBomForPart(target)?.finishedDims.widthMm).toBe(resizedShelfWidth);
     expect(findPart(target.partId).dimsMm.thicknessMm).toBe(origT);
   });
 

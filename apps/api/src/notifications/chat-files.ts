@@ -30,18 +30,6 @@ const AUDIO_MIME = new Set([
 ]);
 
 const MIME_BY_EXT: Record<string, string> = {
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.png': 'image/png',
-  '.webp': 'image/webp',
-  '.gif': 'image/gif',
-  '.webm': 'audio/webm',
-  '.ogg': 'audio/ogg',
-  '.oga': 'audio/ogg',
-  '.mp3': 'audio/mpeg',
-  '.wav': 'audio/wav',
-  '.m4a': 'audio/mp4',
-  '.aac': 'audio/aac',
   '.pdf': 'application/pdf',
   '.txt': 'text/plain',
   '.csv': 'text/csv',
@@ -95,20 +83,21 @@ export function sniffChatMime(buffer: Buffer, originalName: string, declared: st
   if (startsWith(buffer, [0x52, 0x49, 0x46, 0x46]) && startsWith(buffer, [0x57, 0x41, 0x56, 0x45], 8)) {
     return 'audio/wav';
   }
-  if (startsWith(buffer, [0x1a, 0x45, 0xdf, 0xa3])) return 'audio/webm';
-  if (startsWith(buffer, [0x4f, 0x67, 0x67, 0x53])) return 'audio/ogg';
+  // A video or Matroska file must remain downloadable even if its container supports audio.
+  const ext = extname(originalName).toLowerCase();
+  const audio = declared.startsWith('audio/') || ['.m4a', '.ogg', '.oga', '.weba'].includes(ext);
+  if (audio && startsWith(buffer, [0x1a, 0x45, 0xdf, 0xa3])) return 'audio/webm';
+  if (audio && startsWith(buffer, [0x4f, 0x67, 0x67, 0x53])) return 'audio/ogg';
+  if (audio && buffer.toString('ascii', 4, 8) === 'ftyp') return 'audio/mp4';
+  if (startsWith(buffer, [0xff, 0xf1]) || startsWith(buffer, [0xff, 0xf9])) return 'audio/aac';
   if (startsWith(buffer, [0x49, 0x44, 0x33])) return 'audio/mpeg';
   if (startsWith(buffer, [0xff, 0xfb]) || startsWith(buffer, [0xff, 0xf3]) || startsWith(buffer, [0xff, 0xf2])) {
     return 'audio/mpeg';
   }
   if (startsWith(buffer, [0x25, 0x50, 0x44, 0x46])) return 'application/pdf';
 
-  const ext = extname(originalName).toLowerCase();
   const byExt = MIME_BY_EXT[ext];
   if (byExt) return byExt;
-
-  const declaredExt = EXT_BY_MIME[declared];
-  if (declaredExt) return declared;
 
   return 'application/octet-stream';
 }
@@ -121,8 +110,17 @@ export function chatAttachmentKind(mimeType: string): 'image' | 'file' | 'audio'
 
 /** نام فایل امن برای نمایش (بدون مسیر و کاراکترهای کنترلی). */
 export function safeDisplayName(originalName: string, mimeType: string): string {
-  const base = basename(originalName || '').replace(/[\u0000-\u001f<>:"/\\|?*]/g, '').trim();
-  if (base) return base.slice(0, 200);
+  // Browser multipart names can arrive as UTF-8 bytes decoded by Multer as Latin-1.
+  const name = originalName || '';
+  const decoded = /^[\x00-\xff]+$/.test(name) ? Buffer.from(name, 'latin1').toString('utf8') : name;
+  const base = basename(decoded.includes('\ufffd') ? name : decoded)
+    .replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069<>:"/\\|?*]/g, '').trim();
+  if (base) {
+    const ext = extname(base);
+    if (base.length <= 200) return base;
+    const suffix = ext.length <= 32 ? ext : '';
+    return base.slice(0, 200 - suffix.length).replace(/[\ud800-\udbff]$/, '') + suffix;
+  }
   return `file${EXT_BY_MIME[mimeType] ?? ''}`;
 }
 
@@ -147,7 +145,7 @@ export function storeChatFile(
 
   const mimeType = sniffChatMime(buffer, originalName, declaredMime);
   const kind = chatAttachmentKind(mimeType);
-  const ext = EXT_BY_MIME[mimeType] ?? extname(originalName).toLowerCase().slice(0, 12) ?? '';
+  const ext = EXT_BY_MIME[mimeType] ?? '.bin';
   const id = randomUUID();
   const fileName = safeDisplayName(originalName, mimeType);
   const storagePath = `storage/chat/${id}${ext}`;

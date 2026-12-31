@@ -133,6 +133,8 @@ function extractFurnitureConfig(asm: ParametricAssemblySpec): ParametricFurnitur
   return fallback;
 }
 
+const groupNames = ["ابعاد کلی","دیواره‌ها","سقف و کف","صفحه و پاخور","تقسیم‌بندی","طبقات و جداکننده‌ها","جاگیلاسی و نور","تاج و پروفیل","قطعات سفارشی"];
+
 export function InspectorParametricAssemblyTab({ subItemId }: { subItemId?: string } = {}): React.JSX.Element {
   const draft = useStudioStore((s) => s.draft);
   const activeRowId = useStudioStore((s) => s.activeRowId);
@@ -140,6 +142,7 @@ export function InspectorParametricAssemblyTab({ subItemId }: { subItemId?: stri
   const updateParametricAssembly = useStudioStore((s) => s.updateParametricAssembly);
   const applyTemplateSnapshot = useStudioStore((s) => s.applyTemplateSnapshot);
   const updateChild = useStudioStore((s) => s.updateCompositeSubItemSpec);
+  const groups = React.useRef<(HTMLDivElement | null)[]>([]);
   const [templateSaveOpen, setTemplateSaveOpen] = React.useState(false);
 
   const parentRow = React.useMemo(
@@ -217,6 +220,24 @@ export function InspectorParametricAssemblyTab({ subItemId }: { subItemId?: stri
         </button>}
       </div>
 
+      <div className="flex items-center gap-1.5">
+        <select aria-label="رفتن به بخش مونتاژ" value="" className="h-8 min-w-0 flex-1 rounded border border-slate-600 bg-[#20232a] px-2 text-[11px]"
+          onChange={event => {
+            const target = groups.current[Number(event.target.value)];
+            target?.scrollIntoView?.({ block: "start" });
+            target?.querySelector<HTMLElement>("input,select,button")?.focus({ preventScroll: true });
+          }}>
+          <option value="" disabled>رفتن به بخش…</option>
+          {groupNames.map((name, index) => <option key={name} value={index}>{name}</option>)}
+        </select>
+        <button type="button" className="h-8 rounded bg-teal-700 px-2 text-[11px] text-white hover:bg-teal-600"
+          onClick={() => {
+            const target = groups.current[8];
+            target?.scrollIntoView?.({ block: "start" });
+            target?.querySelector("button")?.focus({ preventScroll: true });
+          }}>قطعات سفارشی</button>
+      </div>
+
       {/* Per-part Override Conflicts (`T20`) */}
       {solved.overrideConflicts.length > 0 && (
         <div
@@ -262,7 +283,7 @@ export function InspectorParametricAssemblyTab({ subItemId }: { subItemId?: stri
       )}
 
       {/* 1. Envelope & SubKind */}
-      <div className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
+      <div ref={el => { groups.current[0] = el; }} className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
         <div className="font-bold text-white">۱. نوع سازه و ابعاد کلی</div>
         <select
           data-testid="parametric-subkind-select"
@@ -336,7 +357,7 @@ export function InspectorParametricAssemblyTab({ subItemId }: { subItemId?: stri
       </div>
 
       {/* 2 & 3. Left & Right Side Walls (Waterfall / Volumetric Column / Single Layer) */}
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+      <div ref={el => { groups.current[1] = el; }} className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {(
           [
             ["leftWall", "۲. دیواره چپ"],
@@ -504,7 +525,7 @@ export function InspectorParametricAssemblyTab({ subItemId }: { subItemId?: stri
       </div>
 
       {/* 4 & 5. Top Style & Lower Form */}
-      <div className="flex gap-4">
+      <div ref={el => { groups.current[2] = el; }} className="flex gap-4">
         <label><input type="checkbox" checked={cfg.includeTop !== false}
           onChange={e => applyFurniturePatch({ includeTop: e.target.checked })} /> سقف بدنه</label>
         <label><input type="checkbox" checked={cfg.includeBottom !== false}
@@ -800,7 +821,7 @@ export function InspectorParametricAssemblyTab({ subItemId }: { subItemId?: stri
       </div>
 
       {/* 6. Island Countertop Overhangs & Plinth */}
-      <div className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
+      <div ref={el => { groups.current[3] = el; }} className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
         <div className="flex items-center justify-between">
           <span className="font-bold text-white">۶. صفحه تاپس / جزیره و پاخور</span>
           <label className="inline-flex cursor-pointer items-center gap-1 text-[11px]">
@@ -1191,7 +1212,7 @@ export function InspectorParametricAssemblyTab({ subItemId }: { subItemId?: stri
       </div>
 
       {/* 7. Zones / Bays */}
-      <div className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
+      <div ref={el => { groups.current[4] = el; }} className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
         <div className="flex items-center justify-between">
           <span className="font-bold text-white">۷. دهانه‌ها و درب/کشوها ({cfg.zones.length})</span>
           <button
@@ -1463,7 +1484,7 @@ export function InspectorParametricAssemblyTab({ subItemId }: { subItemId?: stri
       </div>
 
       {/* 8 & 9. Shelves & Dividers */}
-      <div className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
+      <div ref={el => { groups.current[5] = el; }} className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
         <div className="flex flex-wrap items-center justify-between gap-1">
           <span className="font-bold text-white">۸. طبقات ({cfg.shelves.length}) و جداکننده‌ها ({cfg.dividers.length})</span>
           <div className="flex flex-wrap gap-1">
@@ -1708,7 +1729,7 @@ export function InspectorParametricAssemblyTab({ subItemId }: { subItemId?: stri
       </div>
 
       {/* 10 & 11. Stemware Racks (3 Modes) & Lighting Liners */}
-      <div className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
+      <div ref={el => { groups.current[6] = el; }} className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
         <div className="flex items-center justify-between">
           <span className="font-bold text-white">۹. جاگیلاسی ({cfg.stemwareRacks.length})</span>
           <button
@@ -1907,7 +1928,7 @@ export function InspectorParametricAssemblyTab({ subItemId }: { subItemId?: stri
       </div>
 
       {/* 11. Attached Linear Trims (Crown / Plinth Trim / Under-Light) */}
-      <div className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
+      <div ref={el => { groups.current[7] = el; }} className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
         <div className="font-bold text-white">۱۱. تاج، پاخور و زیرچراغی متصل</div>
         <div className="space-y-1.5 text-[10.5px]">
           <label className="inline-flex cursor-pointer items-center gap-1.5">
@@ -2057,7 +2078,7 @@ export function InspectorParametricAssemblyTab({ subItemId }: { subItemId?: stri
       </div>
 
       {/* 12. Custom Freeform Parts */}
-      <div className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
+      <div ref={el => { groups.current[8] = el; }} className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
         <div className="flex items-center justify-between">
           <span className="font-bold text-white">
             ۱۲. قطعات آزاد سفارشی ({(cfg.customParts ?? []).length})

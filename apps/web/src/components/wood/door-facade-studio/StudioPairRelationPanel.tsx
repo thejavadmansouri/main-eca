@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { boardPair, PiecePairActions } from './PiecePairActions';
 import {
   solveParametricAssembly,
   type FaceCanvas,
@@ -265,7 +266,7 @@ function ColumnCornerSvg({
   );
 }
 
-export function StudioPairRelationPanel(): React.JSX.Element | null {
+export function StudioPairRelationPanel({onPairDone}: {onPairDone?: (id:string) => void} = {}): React.JSX.Element | null {
   const draft = useStudioStore(s => s.draft);
   const compiledPlan = useStudioStore(s => s.compiledPlan);
   const displayUnit = useStudioStore(s => s.displayUnit);
@@ -297,6 +298,7 @@ export function StudioPairRelationPanel(): React.JSX.Element | null {
   const [gapValueMm, setGapValueMm] = React.useState<number>(50);
   const [multiDistributeAxis, setMultiDistributeAxis] = React.useState<'X' | 'Z' | 'Y'>('X');
   const [minimized, setMinimized] = React.useState<boolean>(false);
+  React.useEffect(() => { setMinimized(false); }, [selectedParts]);
   const [pos, setPos] = React.useState<{ x: number; y: number } | null>(() => readSavedHudPos());
   const panelRef = React.useRef<HTMLDivElement | null>(null);
   const dragSessionRef = React.useRef<{
@@ -459,7 +461,9 @@ export function StudioPairRelationPanel(): React.JSX.Element | null {
         stemwareRole,
       } = pairCtx;
       const curKind: PartJointRelation['kind'] = existingJoint?.kind ?? 'FREE';
-      const curDeduct: PartJointRelation['deductFrom'] = existingJoint?.deductFrom ?? 'NEITHER';
+      const original = existingJoint?.deductFrom ?? 'NEITHER';
+      const curDeduct = !pairCtx.jointReversed || original === 'NEITHER' ? original :
+        original === 'PART_A' ? 'PART_B' : 'PART_A';
       const curClearance = existingJoint?.clearanceMm ?? 0;
       const curGrooveDepth = existingJoint?.grooveDepthMm ?? 6;
       const curGrooveEng = existingJoint?.grooveEngagementMm ?? 6;
@@ -469,10 +473,12 @@ export function StudioPairRelationPanel(): React.JSX.Element | null {
         upsertParametricPairJoint(row.studioRowId, {
           jointId: existingJoint?.jointId ?? `pair-${partA.partId}-${partB.partId}`,
           partAId: partA.partId,
-          edgeOrFaceA: existingJoint?.edgeOrFaceA ?? 'EDGE',
+          edgeOrFaceA: (pairCtx.jointReversed ? existingJoint?.edgeOrFaceB : existingJoint?.edgeOrFaceA) ?? 'EDGE',
           partBId: partB.partId,
-          edgeOrFaceB: existingJoint?.edgeOrFaceB ?? 'FACE',
-          clearanceMm: patch.clearanceMm ?? (patch.kind === 'SPACED' ? 2 : 0),
+          edgeOrFaceB: (pairCtx.jointReversed ? existingJoint?.edgeOrFaceA : existingJoint?.edgeOrFaceB) ?? 'FACE',
+          clearanceMm: patch.clearanceMm ?? (curKind === patch.kind ? curClearance : patch.kind === 'SPACED' ? 2 : 0),
+          ...(patch.kind === 'GROOVE' ? {grooveDepthMm:curGrooveDepth,grooveEngagementMm:curGrooveEng,
+            grooveSetbackMm:existingJoint?.grooveSetbackMm} : {}),
           ...(patch.angleDeg !== undefined ? { angleDeg: patch.angleDeg } : {}),
           ...(patch.grooveDepthMm !== undefined ? { grooveDepthMm: patch.grooveDepthMm } : {}),
           ...(patch.grooveEngagementMm !== undefined ? { grooveEngagementMm: patch.grooveEngagementMm } : {}),
@@ -732,7 +738,7 @@ export function StudioPairRelationPanel(): React.JSX.Element | null {
                       applyJoint({
                         kind: 'GROOVE',
                         grooveDepthMm: mm,
-                        grooveEngagementMm: Math.max(curGrooveEng, mm),
+                        grooveEngagementMm: curGrooveEng === curGrooveDepth ? mm : Math.min(curGrooveEng, mm),
                         deductFrom: curDeduct,
                       })
                     }
@@ -2042,7 +2048,10 @@ export function StudioPairRelationPanel(): React.JSX.Element | null {
         </div>
       </div>
 
-      {!minimized && (isMultiMode ? renderMultiPartBody() : renderBody())}
+      {!minimized && (isMultiMode ? renderMultiPartBody() : pairCtx && <>
+        <PiecePairActions key={JSON.stringify([refA.rowId,refB.rowId])} ctx={pairCtx} done={onPairDone}/>
+        {!boardPair(pairCtx) && renderBody()}
+      </>)}
     </div>
   );
 }

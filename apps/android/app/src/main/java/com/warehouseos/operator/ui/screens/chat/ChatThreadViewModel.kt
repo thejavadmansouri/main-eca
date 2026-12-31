@@ -52,6 +52,7 @@ data class ChatThreadUiState(
     val recordingSeconds: Int = 0,
     val isCameraOpen: Boolean = false,
     val isSending: Boolean = false,
+    val isAddingFiles: Boolean = false,
     val downloadedFiles: Map<String, File> = emptyMap(),
     val downloadingUrls: Set<String> = emptySet(),
     val infoMessage: String? = null,
@@ -270,6 +271,39 @@ class ChatThreadViewModel @Inject constructor(
         }
     }
 
+    fun onDocumentsPicked(uris: List<Uri>) {
+        val state = _uiState.value
+        if (state.isAddingFiles || uris.isEmpty()) return
+        if (state.pendingAttachments.size + uris.size > 5) {
+            _uiState.update { it.copy(infoMessage = "حداکثر ۵ پیوست در هر پیام مجاز است.") }
+            return
+        }
+        _uiState.update { it.copy(isAddingFiles = true) }
+        viewModelScope.launch {
+            try {
+                for (uri in uris) {
+                    val staged = withContext(Dispatchers.IO) { mediaStore.stageDocument(uri) }
+                    if (staged == null) {
+                        _uiState.update {
+                            it.copy(infoMessage = "فایل خوانده نشد. فایل باید غیرخالی و حداکثر ۱۰ مگابایت باشد.")
+                        }
+                        continue
+                    }
+                    appendAttachment(
+                        LocalChatAttachment(
+                            localPath = staged.first.absolutePath,
+                            type = "file",
+                            name = staged.second,
+                            mimeType = "application/octet-stream",
+                        ),
+                    )
+                }
+            } finally {
+                _uiState.update { it.copy(isAddingFiles = false) }
+            }
+        }
+    }
+
     fun toggleVoiceRecording() {
         if (_uiState.value.isRecordingVoice) {
             stopVoiceRecording()
@@ -349,7 +383,7 @@ class ChatThreadViewModel @Inject constructor(
 
     fun sendMessage() {
         val state = _uiState.value
-        if (state.isUnauthorized || state.isSending || state.isRecordingVoice) return
+        if (state.isUnauthorized || state.isSending || state.isRecordingVoice || state.isAddingFiles) return
         if (state.draftText.isBlank() && state.pendingAttachments.isEmpty()) return
 
         val textToSend = state.draftText
@@ -401,6 +435,24 @@ class ChatThreadViewModel @Inject constructor(
                 is ApiResult.NetworkError -> _uiState.update { it.copy(infoMessage = "اتصال به سرور برقرار نیست.") }
                 ApiResult.Unauthorized -> Unit
             }
+        }
+    }
+
+    suspend fun editMessage(messageId: String, text: String): String? {
+        return when (val res = chatRepository.editMessage(messageId, text)) {
+            is ApiResult.Success -> {
+                _uiState.update { state ->
+                    val reply = state.replyingTo
+                    state.copy(
+                        replyingTo = if (reply?.id == messageId) reply.copy(content = res.data.content) else reply,
+                    )
+                }
+                refresh(silent = true)
+                null
+            }
+            is ApiResult.ServerError -> res.message
+            is ApiResult.NetworkError -> "اتصال به سرور برقرار نیست."
+            ApiResult.Unauthorized -> "دوباره وارد حساب کاربری شوید."
         }
     }
 
@@ -470,7 +522,9 @@ class ChatThreadViewModel @Inject constructor(
                         downloadingUrls = it.downloadingUrls - url,
                     )
                 }
-                else -> _uiState.update { it.copy(downloadingUrls = it.downloadingUrls - url) }
+                else -> _uiState.update {
+                    it.copy(downloadingUrls = it.downloadingUrls - url, infoMessage = "دریافت پیوست ناموفق بود.")
+                }
             }
         }
     }

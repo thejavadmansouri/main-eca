@@ -1,0 +1,918 @@
+.room-studio dialog.room-cal {
+  margin: auto;
+  width: min(540px, 95vw);
+  max-height: 92dvh;
+  overflow: auto;
+  color: var(--ink);
+  background: var(--chrome);
+  padding: 10px 18px 15px;
+  border: 1px solid #5d6b7c;
+  border-radius: 5px;
+  box-shadow: 0 18px 62px #0007;
+}
+.room-cal::backdrop {
+  background: #1017247a;
+}
+.room-cal nav,
+.cal-actions {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.room-cal nav {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 8px;
+}
+.room-studio .room-cal form {
+  min-height: 264px;
+  align-content: start;
+  gap: 9px 16px;
+}
+.room-cal p,
+.cal-note {
+  color: var(--soft);
+  font-size: 12px;
+  line-height: 1.9;
+  align-self: end;
+  margin: 0;
+}
+.room-studio .room-cal form label:not(.cal-toggle) {
+  display: grid;
+  align-content: start;
+}
+.room-studio .room-cal form select,
+.room-studio .room-cal form input:not([type="checkbox"]) {
+  width: 100%;
+  max-width: none;
+  margin-top: 4px;
+  display: block;
+}
+.room-cal input:focus,
+.room-cal select:focus {
+  outline: 1px solid var(--focus);
+}
+.room-cal .cal-toggle,
+.room-cal .cal-wide {
+  grid-column: 1/-1;
+}
+.room-cal .cal-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+.room-cal .cal-note {
+  padding-block: 8px;
+  border-top: 1px solid var(--line);
+}
+.room-cal [role="alert"] {
+  color: #ffbc96;
+}
+.room-cal .cal-actions span {
+  flex: 1;
+}
+.cal-actions label {
+  cursor: pointer;
+  position: relative;
+  overflow: hidden;
+  padding: 5px;
+}
+.cal-actions label:focus-within {
+  outline: 1px solid var(--focus);
+}
+.cal-actions label input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.room-studio {
+  --chrome: #222831;
+  --line: #414a56;
+  --ink: #e7edf3;
+  --soft: #a9b8c7;
+  --focus: #84c0ff;
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - 88px);
+  min-height: 540px;
+  min-width: 0;
+  background: var(--chrome);
+  color: var(--ink);
+  font:
+    13px/1.6 Vazirmatn,
+    Tahoma,
+    sans-serif;
+  border: 1px solid #15202a;
+  isolation: isolate;
+  scrollbar-color: #576572 transparent;
+  scrollbar-width: thin;
+}
+.room-studio * {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+}
+.room-studio button,
+.room-studio select,
+.room-studio input:not([type="checkbox"]) {
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  flex: none;
+  font: inherit;
+  border-radius: 3px;
+  padding: 0 9px;
+  min-height: 30px;
+}
+.room-studio button {
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid transparent;
+}
+.room-studio button > svg,
+.room-line > svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.room-studio button:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+.room-studio button:hover:not(:disabled) {
+  background: #424e5b;
+}
+.room-studio button[aria-pressed="true"] {
+  background: #224f79;
+  color: white;
+  border-color: #4278a8;
+}
+.room-studio button.room-primary {
+  background: #1867ad;
+  color: white;
+}
+.room-studio button.room-primary:hover:not(:disabled) {
+  background: #257ecb;
+}
+.room-studio :focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.room-studio .room-title {
+  font-weight: bold;
+  max-width: 225px;
+  overflow: hidden;
+  justify-content: start;
+}
+.room-studio select,
+.room-studio input:not([type="checkbox"]) {
+  background: #171e26;
+  color: #eff6ff;
+  border: 1px solid var(--line);
+  max-width: 180px;
+  min-width: 0;
+}
+.room-studio small,
+.room-head span,
+.room-studio footer span {
+  color: var(--soft);
+  font-size: 12px;
+}
+.room-studio .room-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  border-bottom: 1px solid #111820;
+  padding: 4px 8px;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.room-studio i {
+  flex: 1;
+}
+.room-studio .room-tools {
+  background: #303843;
+  min-height: 44px;
+}
+.room-tools button > svg {
+  color: #c4d9ed;
+  width: 18px;
+  height: 18px;
+}
+.room-divider {
+  display: block;
+  height: 22px;
+  border-left: 1px solid #56606c;
+  margin: 0 6px;
+}
+.room-studio nav {
+  background: #282f38;
+}
+.room-studio main {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  direction: ltr;
+  padding: 0;
+  margin: 0;
+  max-width: none;
+  overflow: hidden;
+}
+.room-studio main > * {
+  direction: rtl;
+}
+.room-studio aside {
+  width: 260px;
+  flex: none;
+  overflow: auto;
+  padding: 0 12px 12px;
+  background: #262e38;
+}
+.room-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  background: #e9eef2;
+  color: #23394c;
+}
+.room-sheet,
+.room-3d,
+.room-parts {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+}
+.room-sheet {
+  direction: ltr;
+  background-image: radial-gradient(#c6d0da 0.85px, transparent 1px);
+  background-size: 16px 16px;
+}
+.room-sheet svg {
+  display: block;
+  user-select: none;
+  max-width: none;
+}
+.room-sheet text {
+  font-family: Tahoma, sans-serif;
+}
+.room-pick {
+  cursor: pointer;
+}
+.room-pick:hover {
+  filter: brightness(0.91);
+}
+.room-area {
+  position: absolute;
+  bottom: 10px;
+  left: 14px;
+  pointer-events: none;
+  color: #4d6478;
+}
+.room-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 40px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 10px;
+}
+.room-studio form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 8px;
+  margin: 12px 0 18px;
+}
+.room-studio form label {
+  font-size: 12px;
+  color: #c5d1dd;
+}
+.room-studio form input:not([type="checkbox"]),
+.room-studio form label button {
+  width: 100%;
+  margin-top: 4px;
+}
+.room-studio form button {
+  border-color: var(--line);
+  font-size: 12px;
+}
+.room-studio form small {
+  grid-column: 1/-1;
+  color: #f1ca95;
+}
+.room-studio form > button {
+  align-self: end;
+}
+.room-studio aside p {
+  font-size: 12px;
+  color: var(--soft);
+  line-height: 2;
+}
+.room-studio .room-item {
+  display: flex;
+  width: 100%;
+  margin-bottom: 3px;
+  min-height: 35px;
+}
+.room-item > span {
+  color: #a5cef5;
+  font-size: 11px;
+  border-left: 1px solid #516175;
+  padding-left: 7px;
+}
+.room-studio footer {
+  font-size: 12px;
+  gap: 9px;
+  background: #1e252d;
+}
+.room-studio footer input {
+  width: 130px;
+}
+.room-studio footer label input {
+  width: 74px;
+}
+.room-studio footer button {
+  border-color: #465b70;
+}
+.room-studio .room-warning {
+  padding: 6px 12px;
+  background: #50341d;
+  color: #ffe3b2;
+}
+.room-parts {
+  padding: 15px 18px;
+  background: #f9fafb;
+}
+.room-studio .room-parts .room-line {
+  gap: 12px;
+  border-bottom: 1px solid #cdd7de;
+}
+.room-parts table {
+  width: 100%;
+  border-collapse: collapse;
+  white-space: nowrap;
+}
+.room-parts td,
+.room-parts th {
+  padding: 5px 8px;
+  border-bottom: 1px solid #ccd6df;
+  text-align: right;
+}
+.room-parts p {
+  margin: 10px 0;
+}
+.room-parts th {
+  background: #e0e7ef;
+  position: sticky;
+  top: 0;
+}
+.room-studio .room-parts button {
+  color: #145992;
+}
+.room-studio .room-parts button:hover:not(:disabled) {
+  background: #dfeefb;
+}
+@media (max-width: 950px) {
+  .room-studio aside {
+    width: 224px;
+  }
+  .room-studio button {
+    padding: 0 6px;
+    font-size: 12px;
+  }
+  .room-studio .room-line {
+    gap: 2px;
+  }
+  .room-studio header small {
+    max-width: 80px;
+    overflow: hidden;
+  }
+}
+@media (max-width: 660px) {
+  .room-studio {
+    height: calc(100dvh - 54px);
+    min-height: 615px;
+  }
+  .room-studio main {
+    flex-direction: column;
+  }
+  .room-studio aside {
+    width: 100%;
+    height: 196px;
+  }
+  .room-head {
+    min-height: 32px;
+  }
+  .room-studio form {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .room-studio .room-title {
+    max-width: 125px;
+  }
+  .room-studio header small {
+    display: none;
+  }
+}
+.room-studio footer input[hidden] {
+  display: none;
+}
+.room-studio form .room-destination,
+.room-attach {
+  grid-column: 1/-1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.room-destination select {
+  flex: 1;
+  margin-right: 5px;
+}
+.room-attach button:last-child {
+  color: #a5cef5;
+}
+.room-studio form label select {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 0 4px;
+}
+.room-studio form .room-destination select {
+  margin-top: 0;
+}
+.room-studio form .room-bays {
+  grid-column: 1/-1;
+  border-top: 1px solid var(--line);
+  padding-top: 9px;
+}
+.room-bays > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+}
+.room-studio .room-split {
+  margin-top: 7px;
+  overflow: auto;
+}
+.room-studio .room-split button {
+  flex-basis: 0;
+  min-width: 30px;
+}
+.room-studio form button.room-apply {
+  grid-column: 1/-1;
+  min-height: 33px;
+}
+.room-studio .room-bays select.room-reuse {
+  display: block;
+  width: 100%;
+  max-width: none;
+  margin-top: 7px;
+}
+.room-studio aside {
+  scroll-padding-bottom: 30px;
+}
+.room-studio .room-property-tabs {
+  grid-column: 1/-1;
+  display: flex;
+  gap: 5px;
+}
+.room-studio .room-property-tabs button {
+  flex: 1;
+  padding: 0 4px;
+}
+.room-studio form .room-bays {
+  border: none;
+  padding-top: 0;
+}
+.room-property-tabs {
+  margin-block: 10px;
+}
+.room-studio .room-property-tabs button {
+  border-color: #465464;
+  font-size: 12px;
+  min-width: 0;
+}
+.room-fit {
+  display: grid;
+  gap: 8px;
+}
+.room-studio .room-fit > label select {
+  display: block;
+  max-width: 100%;
+  width: 100%;
+  margin-top: 4px;
+}
+.room-fit > svg {
+  width: 100%;
+  height: 135px;
+  background: #e6ebef;
+}
+.room-fit > button {
+  border-color: #445768;
+}
+.room-fit > small {
+  text-align: center;
+}
+.room-studio .room-fit p[role="alert"] {
+  color: #ffc798;
+}
+.room-fit form {
+  margin: 2px 0;
+}
+
+.room-studio .room-property-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+.room-studio input.room-slider[type="range"] {
+  width: 105px;
+  accent-color: var(--focus);
+  padding: 0;
+}
+.room-wide {
+  grid-column: 1/-1;
+}
+.room-studio .room-fit .room-wide select {
+  width: 100%;
+  max-width: none;
+}
+.room-sheet-info {
+  font-size: 12px;
+  color: #bbdafa;
+  font-variant-numeric: tabular-nums;
+  border-block: 1px solid var(--line);
+  padding-block: 7px;
+}
+.room-products {
+  min-width: 0;
+  background: #19222d;
+  padding: 7px;
+  border: 1px solid var(--line);
+}
+.room-products summary {
+  cursor: pointer;
+}
+.room-studio .room-products > input:not([type="checkbox"]),
+.room-studio .room-products > select {
+  display: block;
+  width: 100%;
+  max-width: none;
+  margin-block: 6px;
+}
+.room-products label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-block: 4px;
+}
+.room-studio .room-products label input[type="number"] {
+  width: 80px;
+}
+.room-products a {
+  color: #a5d4ff;
+  text-decoration: underline;
+}
+.room-products p {
+  margin: 6px 0;
+  font-size: 12px;
+}
+.room-fit,
+.room-fit form,
+.room-fit > label,
+.room-fit form label {
+  min-width: 0;
+}
+.room-studio .room-fit {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.room-contact {
+  position: absolute;
+  inset-inline: 10px;
+  bottom: 10px;
+  width: fit-content;
+  max-width: calc(100% - 20px);
+  display: flex;
+  align-items: center;
+  gap: 5px 10px;
+  flex-wrap: wrap;
+  padding: 5px 9px;
+  background: #222831;
+  color: #eff4fa;
+  border-right: 3px solid #7ca6d1;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.room-contact[data-hit="true"] {
+  border-color: #ff9664;
+}
+.room-contact strong {
+  color: #ffb188;
+}
+.room-studio .room-contact button {
+  min-height: 25px;
+  border-color: #586a7e;
+}
+.room-contact small {
+  color: #bacada;
+}
+.room-studio .room-fit .room-cross {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+.room-studio .room-fit .room-cross input[type="number"] {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+}
+.room-studio .room-fit .room-wide {
+  width: 100%;
+}
+
+.room-framing {
+  position: absolute;
+  top: 9px;
+  left: 10px;
+  display: flex;
+  background: #f4f7fa;
+  border: 1px solid #aebbc8;
+  color: #263b4d;
+}
+.room-studio .room-framing button {
+  font-size: 12px;
+  min-height: 27px;
+}
+.room-studio .room-framing button:hover:not(:disabled) {
+  background: #d9e5ef;
+}
+
+.room-studio footer label input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--focus);
+}
+.room-studio footer input[aria-label="فرمان اندازه"] {
+  width: 166px;
+  font-variant-numeric: tabular-nums;
+}
+.room-studio footer label {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  white-space: nowrap;
+}
+.room-studio
+  > .room-line
+  > button:not(.room-title):is(
+    [aria-label],
+    [title="واگرد"],
+    [title="انجام دوباره"]
+  ) {
+  width: 34px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  gap: 0;
+  font-size: 0;
+}
+.room-studio > .room-line > button:not(.room-title) > svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.room-studio > .room-tools > button:not(.room-title) > svg {
+  width: 21px;
+  height: 21px;
+}
+.room-studio > .room-line button:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
+}
+.room-studio > .room-line > .room-title {
+  font-size: 13px;
+}
+.room-studio dialog.room-cal.panel-walls {
+  width: min(810px, 96vw);
+}
+.room-studio .panel-walls form.wall-form {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+.wall-map,
+.wall-fields {
+  min-width: 0;
+}
+.wall-map svg {
+  display: block;
+  width: 100%;
+  height: 230px;
+  background: #ebeff3;
+  margin-block: 12px;
+  border-radius: 3px;
+}
+.wall-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  align-items: end;
+}
+.room-studio .wall-fields button {
+  border: 1px solid var(--line);
+  justify-content: center;
+  min-height: 30px;
+}
+.room-studio .wall-fields label,
+.room-studio .wall-map label {
+  min-width: 0;
+}
+@media (max-width: 640px) {
+  .room-studio .panel-walls form.wall-form {
+    grid-template-columns: 1fr;
+  }
+  .wall-map svg {
+    height: 140px;
+  }
+}
+.room-studio dialog.unified-panel {
+  width: min(620px, 96vw);
+  max-height: 92dvh;
+}
+dialog.room-cal.panel-grid {
+  width: 97vw;
+  height: 90dvh;
+  max-width: none;
+  padding: 4px 10px 10px;
+}
+dialog.panel-grid .grid-holder {
+  height: calc(90dvh - 64px);
+  overflow: auto;
+}
+dialog.room-cal.panel-grid {
+  margin: auto;
+  background: #222831;
+  color: #e7edf3;
+  border: 1px solid #556573;
+  border-radius: 4px;
+  font:
+    13px/1.6 Vazirmatn,
+    Tahoma,
+    sans-serif;
+}
+dialog.panel-grid::backdrop {
+  background: #1017247a;
+}
+dialog.panel-grid .room-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 40px;
+}
+dialog.panel-grid .room-head button {
+  padding: 8px;
+  cursor: pointer;
+}
+dialog.panel-grid .grid-holder td output {
+  color: #d1dae4;
+  font-variant-numeric: tabular-nums;
+}
+dialog.panel-grid .grid-holder :is(th, td, input, select) {
+  font-size: 11px;
+}
+.room-studio.room-settings-root {
+  display: contents;
+}
+.room-studio .room-line button[title="اندازه بوم"],
+.room-studio .room-line button[title="بزرگ‌نمایی"],
+.room-studio .room-line button[title="کوچک‌نمایی"] {
+  font-size: 0;
+  gap: 0;
+  padding: 0 7px;
+}
+.room-studio .room-line button[title="اندازه بوم"] svg {
+  width: 16px;
+  height: 16px;
+}
+.room-studio .unified-panel .rate-grid small {
+  color: #b7c4d1;
+}
+.room-studio .unified-panel .station-line button svg {
+  height: 15px;
+}
+.room-studio .unified-panel .station-line span {
+  font-size: 13px;
+}
+.room-studio .unified-panel .station-line button {
+  font-size: 12px;
+}
+.room-studio .unified-panel .cal-actions strong {
+  font-size: 12px;
+}
+.room-studio .unified-panel .cal-actions span {
+  min-width: 2px;
+}
+.room-studio .unified-panel .cal-actions button {
+  font-size: 12px;
+}
+.room-studio .room-line button[title="کل یونیت"] {
+  font-size: 0;
+  gap: 0;
+}
+.room-studio button.room-title {
+  font-weight: bold;
+}
+.room-studio .room-head button {
+  white-space: nowrap;
+}
+.room-studio .unified-scroll {
+  max-height: 56vh;
+  padding-block: 10px;
+  overflow: auto;
+}
+.room-studio .unified-scroll table {
+  border-collapse: collapse;
+  width: 100%;
+  margin-bottom: 12px;
+}
+.room-studio .unified-scroll :is(td, th) {
+  border-bottom: 1px solid var(--line);
+  text-align: start;
+  padding: 6px 8px;
+}
+.room-studio .station-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-bottom: 1px solid var(--line);
+  padding: 4px;
+}
+.room-studio .station-line span,
+.room-studio .station-line select {
+  flex: 1;
+}
+.room-studio .rate-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.room-studio .rate-grid label {
+  display: flex;
+  flex-direction: column;
+  font-size: 12px;
+}
+.room-studio .unified-panel .rate-grid input,
+.room-studio .unified-panel select {
+  width: 100%;
+  max-width: none;
+}
+.room-studio .unified-panel .cal-actions {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.room-studio .unified-panel .cal-actions button:not(.room-primary),
+.room-studio .unified-scroll button {
+  border: 1px solid var(--line);
+}
+.room-studio .unified-panel .cal-actions button.room-primary {
+  background: #1168a6;
+}
+.room-studio .unified-panel p {
+  margin-block: 9px;
+  font-size: 12px;
+}
+.room-studio .cal-wide {
+  grid-column: 1/-1;
+}
+.room-studio .unified-panel nav {
+  overflow-x: auto;
+  flex-wrap: nowrap;
+}
+.room-studio .unified-panel [role="alert"] {
+  color: #ffbc96;
+}
+.room-studio .unified-panel .room-head {
+  margin-bottom: 8px;
+}
+.room-studio .unified-panel .room-head button {
+  padding-inline: 6px;
+}
+.room-studio .unified-panel .room-head button svg {
+  width: 17px;
+}
+.room-studio aside label:has(> select) {
+  min-width: 0;
+}
+.room-studio aside label > select {
+  width: 100%;
+}
+.room-studio .room-line button[title]:hover {
+  background: #435466;
+}
+.room-studio .room-line button[title].room-primary:hover {
+  background: #167dc3;
+}

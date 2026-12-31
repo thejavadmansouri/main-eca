@@ -33,6 +33,10 @@ export type StudioPartKind = "COMPONENT" | "SUB_ASSEMBLY";
 export type StudioMaterialRole = MaterialRole;
 
 export interface StudioRawPartItem extends RawPartItem {
+  bendDevelopment?: import('@warehouse-os/wood-engine').BendSheet;
+  faceInsetMm?: number;
+  cutDatum?: {x:number;y:number};
+  stockTolerance?:number;
   studioRowId: string;
   partId: string;
   partKey?: string;
@@ -739,6 +743,7 @@ export function buildAdaptationResult(
 }
 
 function buildStudioRawPartItem(params: {
+  bendDevelopment?: import('@warehouse-os/wood-engine').BendSheet;
   studioRowId: string;
   partId: string;
   partKey?: string;
@@ -814,6 +819,7 @@ function buildStudioRawPartItem(params: {
     id: params.partId,
     baseId: params.partId,
     partId: params.partId,
+    ...(params.bendDevelopment?{bendDevelopment:params.bendDevelopment}:{}),
     studioRowId: params.studioRowId,
     ...(params.partKey ? { partKey: params.partKey } : {}),
     name: params.partName,
@@ -919,6 +925,7 @@ export function adaptCanonicalOrderPlanForNesting(
     pieceIndicesByPartId.set(piece.partId, arr);
   }
 
+  const calibrated=new Set(plan.rows.filter(row=>row.parametricAssembly?.spec.furnitureConfig?.roomCalibration).map(row=>row.studioRowId));
   const allRawParts = (plan.bomItems ?? []).map((item) => {
     const pieceIndices = pieceIndicesByPartId.get(item.partId);
     const sortedIndices = pieceIndices?.length
@@ -934,7 +941,7 @@ export function adaptCanonicalOrderPlanForNesting(
       item.accessoryMeta?.mode === "HARDWARE_ACCESSORY" ||
       Boolean(item.parentBlankId && item.splitStage && item.splitStage !== "NONE");
 
-    return buildStudioRawPartItem({
+    const part = buildStudioRawPartItem({
       studioRowId: item.studioRowId,
       partId: item.partId,
       partKey: item.partKey,
@@ -944,6 +951,7 @@ export function adaptCanonicalOrderPlanForNesting(
       sheetNestable: isNonSheetItem ? false : item.sheetNestable,
       materialCostExempt: isNonSheetItem ? true : item.materialCostExempt,
       cutWidthMm: item.cutDims.widthMm,
+      bendDevelopment: item.bendDevelopment,
       cutLengthMm: item.cutDims.heightMm,
       finishedWidthMm: item.finishedDims.widthMm,
       finishedLengthMm: item.finishedDims.heightMm,
@@ -977,6 +985,27 @@ export function adaptCanonicalOrderPlanForNesting(
       plateKind: item.plateKind,
       finish: item.finish,
     });
+    const profile=plan.workshopStandards?.roomCalibration;
+    if(profile && calibrated.has(item.studioRowId)){
+      part.stockTolerance=profile.stockTolerance;
+      if(profile.deduct && Object.values(item.edgeBandsMm??{}).some(Boolean)){
+        const band=item.edgeBandsMm!;
+        const extraX=part.width-item.finishedDims.widthMm+(band.L1??0)+(band.L2??0);
+        const extraY=part.lengthMm-item.finishedDims.heightMm+(band.W1??0)+(band.W2??0);
+        if(Math.abs(extraX)<0.051 && Math.abs(extraY)<0.051)
+          part.cutDatum={x:band.L1??0,y:band.W1??0};
+      }
+    }
+    // FLAT_PANEL raw blanks add press/trim allowance equally to all four sides.
+    // Never infer origin from a rounded, banded, split or imported blank.
+    if (item.partKey === "panel" && item.rawCutDims && item.cncOps?.length &&
+        !item.parentBlankId && !item.hasMiter45 &&
+        !Object.values(item.edgeBandsMm ?? {}).some(Boolean) &&
+        item.rawCutDims.widthMm === part.width && item.rawCutDims.heightMm === part.height) {
+      const extra = part.width - item.finishedDims.widthMm;
+      if (extra > 0 && extra === part.height - item.finishedDims.heightMm) part.faceInsetMm = extra / 2;
+    }
+    return part;
   });
 
   return buildAdaptationResult(allRawParts);

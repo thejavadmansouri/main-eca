@@ -68,7 +68,6 @@ import {
 import { getSuggestedCabinetColors } from '@/lib/ral-colors';
 import {
   buildParametricFurnitureAssembly,
-  createBlankFurnitureAssembly,
   type CanonicalBomItem,
   type CompiledStudioRow,
   type DfmIssue,
@@ -97,6 +96,7 @@ import {
   type ShorthandEntryMode,
   type StudioDisplayUnit,
 } from './shorthand-parser';
+import { addBlankAssembly } from './add-blank-assembly';
 import {
   applyCopyFaceToAllFacesMacro,
   applyDrawerStackSplitterMacro,
@@ -108,6 +108,8 @@ import { createPresetRow } from './studio-presets';
 import { SelectiveCopyPopover } from './selective-copy-popover';
 import { SmartPasteDialog } from './smart-paste-dialog';
 import { StudioBomTableTab } from './StudioBomTableTab';
+import { ColumnDoorRows } from './ColumnDoorRows';
+import { ColumnFaceEditor } from './ColumnFaceEditor';
 import { StudioColumnStavesTree } from './StudioColumnStavesTree';
 import { StudioTemplatePickerDialog } from './StudioTemplatePickerDialog';
 import { buildParametricColumnTemplatePayload } from '@/lib/studio-templates-api';
@@ -322,7 +324,7 @@ function measureCompositeBoundsMm(sp: StudioCompositeProjectSpec): {
   };
 }
 
-function readRowDims(row: StudioRow): {
+export function readRowDims(row: StudioRow): {
   wMm?: number;
   hMm?: number;
   dMm?: number;
@@ -365,8 +367,8 @@ function readRowDims(row: StudioRow): {
       if (staves.length > 0) {
         const total = staves.reduce((sum, st) => sum + Number(st.widthMm ?? 0), 0);
         wMm = total > 0 ? Math.round((total + Number.EPSILON) * 100) / 100 : undefined;
-        if (hMm === undefined && typeof staves[0]?.heightMm === 'number') {
-          hMm = staves[0].heightMm as number;
+        if (hMm === undefined) {
+          hMm = Math.max(...staves.map(st => Number(st.heightMm ?? 0))) || undefined;
         }
         dMm = typeof staves[0]?.thicknessMm === 'number' ? (staves[0].thicknessMm as number) : dMm;
       } else if (strips.length > 0) {
@@ -596,6 +598,7 @@ const CommandGridRow = React.memo(
     onNotify,
     onQtyKeyDown,
   }: CommandGridRowProps) {
+    const [editingFaces, setEditingFaces] = React.useState(false);
     const dims = readRowDims(row);
     const kindMeta = ROW_KIND_BADGE[row.kind];
     const dfmStatus: DfmStatus = compiled?.dfmStatus ?? 'OK';
@@ -699,7 +702,7 @@ const CommandGridRow = React.memo(
           <td
             className={`sticky right-[72px] z-[15] border-l border-[#33363e] px-1 ${cellPadY} ${rowStickyBg}`}
           >
-            <div className="flex min-w-0 items-center gap-1">
+            <div className={`flex min-w-0 items-center gap-1 ${row.kind === 'COLUMN' ? 'flex-wrap' : ''}`}>
               {row.kind === 'COMPOSITE_PROJECT' ? (
                 <span
                   data-testid={`row-composite-badge-${row.studioRowId}`}
@@ -760,6 +763,10 @@ const CommandGridRow = React.memo(
                   ))}
                 </select>
               )}
+              {row.kind === 'COLUMN' && (
+                <ColumnFaceEditor open={editingFaces} setOpen={setEditingFaces}
+                  row={row} compiled={compiled} displayUnit={displayUnit} />
+              )}
               <input
                 type="text"
                 aria-label={`عنوان ردیف ${rowIdx + 1}`}
@@ -781,7 +788,7 @@ const CommandGridRow = React.memo(
                   onCellEnterAdvance(e, rowIdx, 0);
                 }}
                 placeholder="عنوان..."
-                className="h-6 min-w-0 flex-1 rounded-[2px] border border-transparent bg-transparent px-1 text-[11px] text-slate-100 hover:border-slate-700 focus:border-[#2f7fe0] focus:bg-[#142235] focus:outline-none"
+                className={`h-6 min-w-0 flex-1 rounded-[2px] border border-transparent bg-transparent px-1 text-[11px] text-slate-100 hover:border-slate-700 focus:border-[#2f7fe0] focus:bg-[#142235] focus:outline-none ${row.kind === 'COLUMN' ? 'basis-full' : ''}`}
               />
               {hasOverride && (
                 <span
@@ -1064,6 +1071,11 @@ const CommandGridRow = React.memo(
           </td>
         </tr>
 
+        {row.kind === 'COLUMN' && compiled && (isActive || isExpanded) && (
+          <ColumnDoorRows row={row} compiled={compiled} displayUnit={displayUnit}
+            visibleOptionCols={visibleOptionCols} onDesign={() => setEditingFaces(true)} />
+        )}
+
         {/* Hierarchical Stave Design Tree for STAVE_CHAIN / Staves Columns */}
         {row.kind === 'COLUMN' &&
           Array.isArray(((row.spec as StudioColumnRowSpec)?.columnSpec as { staves?: unknown[] } | undefined)?.staves) && (
@@ -1073,6 +1085,7 @@ const CommandGridRow = React.memo(
                   row={row}
                   compiledRow={compiled}
                   displayUnit={displayUnit}
+                  onEditStave={() => setEditingFaces(true)}
                   onOpenColumnTemplateDialog={onSetColumnTemplateRow}
                 />
               </td>
@@ -1219,6 +1232,258 @@ const CommandGridRow = React.memo(
     );
   },
 );
+
+export function useRowDimensionUpdate(storeHook = useStudioStore) {
+  const updateRow = storeHook(s => s.updateRow);
+  const cabinetCalc = storeHook(s => s.draft.workshopStandards?.cabinetCalc);
+  return React.useCallback(
+    (row: StudioRow, which: 'dim1' | 'dim2' | 'dim3', mm: number) => {
+      if (!Number.isFinite(mm) || mm <= 0) return;
+      const round2 = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
+
+      updateRow(row.studioRowId, current => {
+      if (current.kind === 'FLAT_PANEL') {
+        const sp = { ...(current.spec as StudioFlatPanelSpec) };
+        if (which === 'dim1') sp.widthMm = mm;
+        else if (which === 'dim2') sp.heightMm = mm;
+        else sp.thicknessMm = mm;
+        return { ...current, spec: sp as unknown as Record<string, unknown> };
+      }
+      if (current.kind === 'COLUMN') {
+        const sp = { ...(current.spec as StudioColumnRowSpec) };
+        const cs = { ...((sp.columnSpec ?? {}) as Record<string, unknown>) };
+        const colKind = typeof cs.kind === 'string' ? cs.kind : 'REGULAR';
+        if (which === 'dim3') {
+          if (colKind === 'RECT_CHAMFERED' || colKind === 'RECT_FILLETED') {
+            cs.depthMm = mm;
+          } else {
+            cs.thicknessMm = mm;
+          }
+          sp.columnSpec = cs;
+          return { ...current, spec: sp as unknown as Record<string, unknown> };
+        }
+        if (which === 'dim1') {
+          if (colKind === 'REGULAR') {
+            cs.diameterMm = mm;
+          } else if (colKind === 'RECT_CHAMFERED' || colKind === 'RECT_FILLETED') {
+            cs.widthMm = mm;
+          } else if (colKind === 'COMPOSITE_STRIPS' || colKind === 'STAVE_CHAIN') {
+            if (Array.isArray(cs.staves) && cs.staves.length > 0) {
+              const staves = cs.staves as Array<Record<string, unknown>>;
+              const total = staves.reduce((sum, st) => sum + Number(st.widthMm ?? 0), 0);
+              if (total > 0) {
+                const scale = mm / total;
+                cs.staves = staves.map(st => ({
+                  ...st,
+                  widthMm: Math.max(1, round2(Number(st.widthMm ?? 0) * scale)),
+                }));
+              }
+            }
+            if (Array.isArray(cs.strips) && cs.strips.length > 0) {
+              const strips = cs.strips as Array<Record<string, unknown>>;
+              const total = strips.reduce(
+                (sum, st) => sum + Number(st.widthMm ?? 0) * Math.max(1, Number(st.quantity ?? 1)),
+                0,
+              );
+              if (total > 0) {
+                const scale = mm / total;
+                cs.strips = strips.map(st => ({
+                  ...st,
+                  widthMm: Math.max(1, round2(Number(st.widthMm ?? 0) * scale)),
+                }));
+              }
+            }
+            if (Array.isArray(cs.faces) && cs.faces.length > 0) {
+              const faces = cs.faces as Array<Record<string, unknown>>;
+              const total = faces.reduce((sum, f) => sum + Number(f.widthMm ?? 0), 0);
+              if (total > 0) {
+                const scale = mm / total;
+                cs.faces = faces.map(f =>
+                  typeof f.widthMm === 'number'
+                    ? { ...f, widthMm: Math.max(1, round2(f.widthMm * scale)) }
+                    : f,
+                );
+              }
+            }
+          } else if (colKind === 'CUSTOM_POLYGON') {
+            if (Array.isArray(cs.vertices) && cs.vertices.length > 0) {
+              const verts = cs.vertices as Array<{ xMm: number; yMm: number }>;
+              const minX = Math.min(...verts.map(v => v.xMm));
+              const maxX = Math.max(...verts.map(v => v.xMm));
+              const curSpan = maxX - minX;
+              if (curSpan > 0) {
+                const scaleX = mm / curSpan;
+                cs.vertices = verts.map(v => ({
+                  ...v,
+                  xMm: round2(minX + (v.xMm - minX) * scaleX),
+                }));
+              }
+            }
+          }
+        } else {
+          if (colKind === 'COMPOSITE_STRIPS' || colKind === 'STAVE_CHAIN') {
+            if (Array.isArray(cs.staves) && cs.staves.length > 0) {
+              cs.staves = (cs.staves as Array<Record<string, unknown>>).map(st => ({
+                ...st,
+                heightMm: mm,
+              }));
+            }
+            if (Array.isArray(cs.strips) && cs.strips.length > 0) {
+              cs.strips = (cs.strips as Array<Record<string, unknown>>).map(st => ({
+                ...st,
+                heightMm: mm,
+              }));
+            }
+            if (cs.mode === 'PARAMETRIC_ASSEMBLY' || 'heightMm' in cs) {
+              cs.heightMm = mm;
+            }
+          } else {
+            cs.heightMm = mm;
+          }
+        }
+        sp.columnSpec = cs;
+        return { ...current, spec: sp as unknown as Record<string, unknown> };
+      }
+      if (current.kind === 'COMPOSITE_PROJECT') {
+        const round3 = (v: number) => Math.round((v + Number.EPSILON) * 1000) / 1000;
+        const sp = JSON.parse(JSON.stringify(current.spec)) as StudioCompositeProjectSpec;
+        const curBounds = measureCompositeBoundsMm(sp);
+        const scaleX = which === 'dim1' && curBounds.wMm > 0 ? mm / curBounds.wMm : 1;
+        const scaleY = which === 'dim2' && curBounds.hMm > 0 ? mm / curBounds.hMm : 1;
+        const scaleZ = which === 'dim3' && curBounds.dMm > 0 ? mm / curBounds.dMm : 1;
+        sp.subItems = (sp.subItems ?? []).map(sub => {
+          const nextT = sub.transform3D
+            ? {
+                ...sub.transform3D,
+                xMm: which === 'dim1' ? round3((sub.transform3D.xMm ?? 0) * scaleX) : sub.transform3D.xMm,
+                yMm: which === 'dim2' ? round3((sub.transform3D.yMm ?? 0) * scaleY) : sub.transform3D.yMm,
+                zMm: which === 'dim3' ? round3((sub.transform3D.zMm ?? 0) * scaleZ) : sub.transform3D.zMm,
+              }
+            : sub.transform3D;
+          const s = { ...(sub.spec as Record<string, unknown>) };
+          if (sub.kind === 'PARAMETRIC_ASSEMBLY' && s.furnitureConfig) {
+            const cfg = s.furnitureConfig as ParametricFurnitureConfig;
+            const rebuilt = buildParametricFurnitureAssembly({
+              ...cfg,
+              totalLengthMm: round3(cfg.totalLengthMm * scaleX),
+              totalHeightMm: round3(cfg.totalHeightMm * scaleY),
+              totalDepthMm: round3(cfg.totalDepthMm * scaleZ),
+            }, sub.spec as unknown as ParametricAssemblySpec, cabinetCalc);
+            return { ...sub, transform3D: nextT, spec: rebuilt.spec as unknown as Record<string, unknown> };
+          }
+          if (sub.kind === 'FLAT_PANEL') {
+            if (which === 'dim1' && typeof s.widthMm === 'number') s.widthMm = Math.max(20, round3(s.widthMm * scaleX));
+            if (which === 'dim2' && typeof s.heightMm === 'number') s.heightMm = Math.max(20, round3(s.heightMm * scaleY));
+          } else if (sub.kind === 'ACCESSORY') {
+            if (which === 'dim1' && typeof s.widthMm === 'number') s.widthMm = Math.max(20, round3(s.widthMm * scaleX));
+            if (which === 'dim3' && typeof s.depthMm === 'number') s.depthMm = Math.max(20, round3(s.depthMm * scaleZ));
+          } else if (sub.kind === 'COLUMN') {
+            const cs = { ...((s.columnSpec ?? {}) as Record<string, unknown>) };
+            if (which === 'dim1') {
+              if (typeof cs.diameterMm === 'number') cs.diameterMm = Math.max(40, round3(cs.diameterMm * scaleX));
+              if (typeof cs.widthMm === 'number') cs.widthMm = Math.max(40, round3(cs.widthMm * scaleX));
+              if (Array.isArray(cs.staves)) {
+                cs.staves = (cs.staves as Array<Record<string, unknown>>).map(st => ({
+                  ...st,
+                  ...(typeof st.widthMm === 'number' ? { widthMm: Math.max(20, round3(st.widthMm * scaleX)) } : {}),
+                }));
+              }
+            }
+            if (which === 'dim2') {
+              if (typeof cs.heightMm === 'number') cs.heightMm = Math.max(40, round3(cs.heightMm * scaleY));
+              if (Array.isArray(cs.staves)) {
+                cs.staves = (cs.staves as Array<Record<string, unknown>>).map(st => ({
+                  ...st,
+                  ...(typeof st.heightMm === 'number' ? { heightMm: Math.max(40, round3(st.heightMm * scaleY)) } : {}),
+                }));
+              }
+            }
+            if (which === 'dim3' && typeof cs.depthMm === 'number') {
+              cs.depthMm = Math.max(40, round3(cs.depthMm * scaleZ));
+            }
+            s.columnSpec = cs;
+          } else if (sub.kind === 'CURVE_ARCH') {
+            const ca = { ...((s.curveArchSpec ?? {}) as Record<string, unknown>) };
+            if (which === 'dim2' && typeof ca.heightMm === 'number') {
+              ca.heightMm = Math.max(40, round3(ca.heightMm * scaleY));
+            }
+            if (which === 'dim1' && ca.arc && typeof ca.arc === 'object') {
+              const arc = { ...(ca.arc as Record<string, unknown>) };
+              if (typeof arc.finishedRadiusMm === 'number') {
+                arc.finishedRadiusMm = Math.max(80, round3(arc.finishedRadiusMm * scaleX));
+              }
+              if (typeof arc.totalPanelLengthMm === 'number') {
+                arc.totalPanelLengthMm = Math.max(100, round2(arc.totalPanelLengthMm * scaleX));
+              }
+              ca.arc = arc;
+            }
+            s.curveArchSpec = ca;
+          }
+          return {
+            ...sub,
+            ...(nextT ? { transform3D: nextT } : {}),
+            spec: s,
+          };
+        });
+        return { ...current, spec: sp as unknown as Record<string, unknown> };
+      }
+      if (current.kind === 'PARAMETRIC_ASSEMBLY') {
+        const asm = JSON.parse(JSON.stringify(current.spec)) as ParametricAssemblySpec;
+        const prevOverall = { ...asm.overallDimsMm };
+        const nextOverall = {
+          lengthMm: which === 'dim1' ? mm : prevOverall.lengthMm,
+          heightMm: which === 'dim2' ? mm : prevOverall.heightMm,
+          depthMm: which === 'dim3' ? mm : prevOverall.depthMm,
+        };
+        const fMeta = asm.furnitureConfig as ParametricFurnitureConfig | undefined;
+        if (fMeta && typeof fMeta === 'object') {
+          const nextCfg: ParametricFurnitureConfig = {
+            ...fMeta,
+            totalLengthMm: which === 'dim1' ? mm : fMeta.totalLengthMm,
+            totalDepthMm: which === 'dim3' ? mm : fMeta.totalDepthMm,
+            totalHeightMm: which === 'dim2' ? mm : fMeta.totalHeightMm,
+          };
+          const rebuilt = buildParametricFurnitureAssembly(nextCfg, asm, cabinetCalc);
+          const nextSpec = {
+            ...rebuilt.spec,
+            furnitureConfig: nextCfg as unknown as Record<string, unknown>,
+          };
+          return { ...current, spec: nextSpec as unknown as Record<string, unknown> };
+        }
+        asm.overallDimsMm = nextOverall;
+        return { ...current, spec: asm as unknown as Record<string, unknown> };
+      }
+      if (current.kind === 'LINEAR_TRIM') {
+        const sp = { ...current.spec } as Record<string, unknown>;
+        const mainBody = { ...((sp.mainBody ?? {}) as Record<string, unknown>) };
+        if (which === 'dim1') {
+          sp.lengthInputMode = 'TOTAL_METERS';
+          sp.totalLengthMm = mm;
+        } else if (which === 'dim2') {
+          mainBody.heightMm = mm;
+          sp.mainBody = mainBody;
+        } else {
+          mainBody.thicknessMm = mm;
+          sp.mainBody = mainBody;
+        }
+        return { ...current, spec: sp };
+      }
+      const sp = { ...(current.spec as StudioCurveArchRowSpec) };
+      const cs = { ...((sp.curveArchSpec ?? {}) as Record<string, unknown>) };
+      if (which === 'dim1') {
+        cs.arc = { ...((cs.arc ?? {}) as Record<string, unknown>), finishedRadiusMm: mm };
+      } else if (which === 'dim2') {
+        cs.heightMm = mm;
+      } else {
+        cs.depthMm = mm;
+      }
+      sp.curveArchSpec = cs;
+      return { ...current, spec: sp as unknown as Record<string, unknown> };
+    });
+  },
+    [updateRow, cabinetCalc],
+  );
+}
 
 export function StudioCommandGrid({
   storeHook = useStudioStore,
@@ -2062,6 +2327,14 @@ export function StudioCommandGrid({
           if (targetRow) setCopyPopoverRow(targetRow);
           return;
         }
+        case 'openRowDetails':
+          setExpandedBomIds(prev => ({ ...prev, [detail.rowId]: true }));
+          window.requestAnimationFrame?.(() => {
+            const rows = gridBodyRef.current?.querySelectorAll<HTMLElement>('[data-row-id]');
+            Array.from(rows ?? []).find(el => el.dataset.rowId === detail.rowId)
+              ?.scrollIntoView?.({ block: 'start', inline: 'nearest' });
+          });
+          return;
         case 'toggleExpandedDrawer':
           setExpandedBomIds(prev => ({ ...prev, [detail.rowId]: !prev[detail.rowId] }));
           return;
@@ -2157,253 +2430,7 @@ export function StudioCommandGrid({
 
   const activeRow = draft.rows.find(r => r.studioRowId === activeRowId) ?? null;
 
-  const handleDimensionMmUpdate = React.useCallback(
-    (row: StudioRow, which: 'dim1' | 'dim2' | 'dim3', mm: number) => {
-      if (!Number.isFinite(mm) || mm <= 0) return;
-      const round2 = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
-
-      updateRow(row.studioRowId, current => {
-      if (current.kind === 'FLAT_PANEL') {
-        const sp = { ...(current.spec as StudioFlatPanelSpec) };
-        if (which === 'dim1') sp.widthMm = mm;
-        else if (which === 'dim2') sp.heightMm = mm;
-        else sp.thicknessMm = mm;
-        return { ...current, spec: sp as unknown as Record<string, unknown> };
-      }
-      if (current.kind === 'COLUMN') {
-        const sp = { ...(current.spec as StudioColumnRowSpec) };
-        const cs = { ...((sp.columnSpec ?? {}) as Record<string, unknown>) };
-        const colKind = typeof cs.kind === 'string' ? cs.kind : 'REGULAR';
-        if (which === 'dim3') {
-          if (colKind === 'RECT_CHAMFERED' || colKind === 'RECT_FILLETED') {
-            cs.depthMm = mm;
-          } else {
-            cs.thicknessMm = mm;
-          }
-          sp.columnSpec = cs;
-          return { ...current, spec: sp as unknown as Record<string, unknown> };
-        }
-        if (which === 'dim1') {
-          if (colKind === 'REGULAR') {
-            cs.diameterMm = mm;
-          } else if (colKind === 'RECT_CHAMFERED' || colKind === 'RECT_FILLETED') {
-            cs.widthMm = mm;
-          } else if (colKind === 'COMPOSITE_STRIPS' || colKind === 'STAVE_CHAIN') {
-            if (Array.isArray(cs.staves) && cs.staves.length > 0) {
-              const staves = cs.staves as Array<Record<string, unknown>>;
-              const total = staves.reduce((sum, st) => sum + Number(st.widthMm ?? 0), 0);
-              if (total > 0) {
-                const scale = mm / total;
-                cs.staves = staves.map(st => ({
-                  ...st,
-                  widthMm: Math.max(1, round2(Number(st.widthMm ?? 0) * scale)),
-                }));
-              }
-            }
-            if (Array.isArray(cs.strips) && cs.strips.length > 0) {
-              const strips = cs.strips as Array<Record<string, unknown>>;
-              const total = strips.reduce(
-                (sum, st) => sum + Number(st.widthMm ?? 0) * Math.max(1, Number(st.quantity ?? 1)),
-                0,
-              );
-              if (total > 0) {
-                const scale = mm / total;
-                cs.strips = strips.map(st => ({
-                  ...st,
-                  widthMm: Math.max(1, round2(Number(st.widthMm ?? 0) * scale)),
-                }));
-              }
-            }
-            if (Array.isArray(cs.faces) && cs.faces.length > 0) {
-              const faces = cs.faces as Array<Record<string, unknown>>;
-              const total = faces.reduce((sum, f) => sum + Number(f.widthMm ?? 0), 0);
-              if (total > 0) {
-                const scale = mm / total;
-                cs.faces = faces.map(f =>
-                  typeof f.widthMm === 'number'
-                    ? { ...f, widthMm: Math.max(1, round2(f.widthMm * scale)) }
-                    : f,
-                );
-              }
-            }
-          } else if (colKind === 'CUSTOM_POLYGON') {
-            if (Array.isArray(cs.vertices) && cs.vertices.length > 0) {
-              const verts = cs.vertices as Array<{ xMm: number; yMm: number }>;
-              const minX = Math.min(...verts.map(v => v.xMm));
-              const maxX = Math.max(...verts.map(v => v.xMm));
-              const curSpan = maxX - minX;
-              if (curSpan > 0) {
-                const scaleX = mm / curSpan;
-                cs.vertices = verts.map(v => ({
-                  ...v,
-                  xMm: round2(minX + (v.xMm - minX) * scaleX),
-                }));
-              }
-            }
-          }
-        } else {
-          if (colKind === 'COMPOSITE_STRIPS' || colKind === 'STAVE_CHAIN') {
-            if (Array.isArray(cs.staves) && cs.staves.length > 0) {
-              cs.staves = (cs.staves as Array<Record<string, unknown>>).map(st => ({
-                ...st,
-                heightMm: mm,
-              }));
-            }
-            if (Array.isArray(cs.strips) && cs.strips.length > 0) {
-              cs.strips = (cs.strips as Array<Record<string, unknown>>).map(st => ({
-                ...st,
-                heightMm: mm,
-              }));
-            }
-            if (cs.mode === 'PARAMETRIC_ASSEMBLY' || 'heightMm' in cs) {
-              cs.heightMm = mm;
-            }
-          } else {
-            cs.heightMm = mm;
-          }
-        }
-        sp.columnSpec = cs;
-        return { ...current, spec: sp as unknown as Record<string, unknown> };
-      }
-      if (current.kind === 'COMPOSITE_PROJECT') {
-        const round3 = (v: number) => Math.round((v + Number.EPSILON) * 1000) / 1000;
-        const sp = JSON.parse(JSON.stringify(current.spec)) as StudioCompositeProjectSpec;
-        const curBounds = measureCompositeBoundsMm(sp);
-        const scaleX = which === 'dim1' && curBounds.wMm > 0 ? mm / curBounds.wMm : 1;
-        const scaleY = which === 'dim2' && curBounds.hMm > 0 ? mm / curBounds.hMm : 1;
-        const scaleZ = which === 'dim3' && curBounds.dMm > 0 ? mm / curBounds.dMm : 1;
-        sp.subItems = (sp.subItems ?? []).map(sub => {
-          const nextT = sub.transform3D
-            ? {
-                ...sub.transform3D,
-                xMm: which === 'dim1' ? round3((sub.transform3D.xMm ?? 0) * scaleX) : sub.transform3D.xMm,
-                yMm: which === 'dim2' ? round3((sub.transform3D.yMm ?? 0) * scaleY) : sub.transform3D.yMm,
-                zMm: which === 'dim3' ? round3((sub.transform3D.zMm ?? 0) * scaleZ) : sub.transform3D.zMm,
-              }
-            : sub.transform3D;
-          const s = { ...(sub.spec as Record<string, unknown>) };
-          if (sub.kind === 'PARAMETRIC_ASSEMBLY' && s.furnitureConfig) {
-            const cfg = s.furnitureConfig as ParametricFurnitureConfig;
-            const rebuilt = buildParametricFurnitureAssembly({
-              ...cfg,
-              totalLengthMm: round3(cfg.totalLengthMm * scaleX),
-              totalHeightMm: round3(cfg.totalHeightMm * scaleY),
-              totalDepthMm: round3(cfg.totalDepthMm * scaleZ),
-            }, sub.spec as unknown as ParametricAssemblySpec, draft.workshopStandards?.cabinetCalc);
-            return { ...sub, transform3D: nextT, spec: rebuilt.spec as unknown as Record<string, unknown> };
-          }
-          if (sub.kind === 'FLAT_PANEL') {
-            if (which === 'dim1' && typeof s.widthMm === 'number') s.widthMm = Math.max(20, round3(s.widthMm * scaleX));
-            if (which === 'dim2' && typeof s.heightMm === 'number') s.heightMm = Math.max(20, round3(s.heightMm * scaleY));
-          } else if (sub.kind === 'ACCESSORY') {
-            if (which === 'dim1' && typeof s.widthMm === 'number') s.widthMm = Math.max(20, round3(s.widthMm * scaleX));
-            if (which === 'dim3' && typeof s.depthMm === 'number') s.depthMm = Math.max(20, round3(s.depthMm * scaleZ));
-          } else if (sub.kind === 'COLUMN') {
-            const cs = { ...((s.columnSpec ?? {}) as Record<string, unknown>) };
-            if (which === 'dim1') {
-              if (typeof cs.diameterMm === 'number') cs.diameterMm = Math.max(40, round3(cs.diameterMm * scaleX));
-              if (typeof cs.widthMm === 'number') cs.widthMm = Math.max(40, round3(cs.widthMm * scaleX));
-              if (Array.isArray(cs.staves)) {
-                cs.staves = (cs.staves as Array<Record<string, unknown>>).map(st => ({
-                  ...st,
-                  ...(typeof st.widthMm === 'number' ? { widthMm: Math.max(20, round3(st.widthMm * scaleX)) } : {}),
-                }));
-              }
-            }
-            if (which === 'dim2') {
-              if (typeof cs.heightMm === 'number') cs.heightMm = Math.max(40, round3(cs.heightMm * scaleY));
-              if (Array.isArray(cs.staves)) {
-                cs.staves = (cs.staves as Array<Record<string, unknown>>).map(st => ({
-                  ...st,
-                  ...(typeof st.heightMm === 'number' ? { heightMm: Math.max(40, round3(st.heightMm * scaleY)) } : {}),
-                }));
-              }
-            }
-            if (which === 'dim3' && typeof cs.depthMm === 'number') {
-              cs.depthMm = Math.max(40, round3(cs.depthMm * scaleZ));
-            }
-            s.columnSpec = cs;
-          } else if (sub.kind === 'CURVE_ARCH') {
-            const ca = { ...((s.curveArchSpec ?? {}) as Record<string, unknown>) };
-            if (which === 'dim2' && typeof ca.heightMm === 'number') {
-              ca.heightMm = Math.max(40, round3(ca.heightMm * scaleY));
-            }
-            if (which === 'dim1' && ca.arc && typeof ca.arc === 'object') {
-              const arc = { ...(ca.arc as Record<string, unknown>) };
-              if (typeof arc.finishedRadiusMm === 'number') {
-                arc.finishedRadiusMm = Math.max(80, round3(arc.finishedRadiusMm * scaleX));
-              }
-              if (typeof arc.totalPanelLengthMm === 'number') {
-                arc.totalPanelLengthMm = Math.max(100, round2(arc.totalPanelLengthMm * scaleX));
-              }
-              ca.arc = arc;
-            }
-            s.curveArchSpec = ca;
-          }
-          return {
-            ...sub,
-            ...(nextT ? { transform3D: nextT } : {}),
-            spec: s,
-          };
-        });
-        return { ...current, spec: sp as unknown as Record<string, unknown> };
-      }
-      if (current.kind === 'PARAMETRIC_ASSEMBLY') {
-        const asm = JSON.parse(JSON.stringify(current.spec)) as ParametricAssemblySpec;
-        const prevOverall = { ...asm.overallDimsMm };
-        const nextOverall = {
-          lengthMm: which === 'dim1' ? mm : prevOverall.lengthMm,
-          heightMm: which === 'dim2' ? mm : prevOverall.heightMm,
-          depthMm: which === 'dim3' ? mm : prevOverall.depthMm,
-        };
-        const fMeta = asm.furnitureConfig as ParametricFurnitureConfig | undefined;
-        if (fMeta && typeof fMeta === 'object') {
-          const nextCfg: ParametricFurnitureConfig = {
-            ...fMeta,
-            totalLengthMm: which === 'dim1' ? mm : fMeta.totalLengthMm,
-            totalDepthMm: which === 'dim3' ? mm : fMeta.totalDepthMm,
-            totalHeightMm: which === 'dim2' ? mm : fMeta.totalHeightMm,
-          };
-          const rebuilt = buildParametricFurnitureAssembly(nextCfg, asm, draft.workshopStandards?.cabinetCalc);
-          const nextSpec = {
-            ...rebuilt.spec,
-            furnitureConfig: nextCfg as unknown as Record<string, unknown>,
-          };
-          return { ...current, spec: nextSpec as unknown as Record<string, unknown> };
-        }
-        asm.overallDimsMm = nextOverall;
-        return { ...current, spec: asm as unknown as Record<string, unknown> };
-      }
-      if (current.kind === 'LINEAR_TRIM') {
-        const sp = { ...current.spec } as Record<string, unknown>;
-        const mainBody = { ...((sp.mainBody ?? {}) as Record<string, unknown>) };
-        if (which === 'dim1') {
-          sp.lengthInputMode = 'TOTAL_METERS';
-          sp.totalLengthMm = mm;
-        } else if (which === 'dim2') {
-          mainBody.heightMm = mm;
-          sp.mainBody = mainBody;
-        } else {
-          mainBody.thicknessMm = mm;
-          sp.mainBody = mainBody;
-        }
-        return { ...current, spec: sp };
-      }
-      const sp = { ...(current.spec as StudioCurveArchRowSpec) };
-      const cs = { ...((sp.curveArchSpec ?? {}) as Record<string, unknown>) };
-      if (which === 'dim1') {
-        cs.arc = { ...((cs.arc ?? {}) as Record<string, unknown>), finishedRadiusMm: mm };
-      } else if (which === 'dim2') {
-        cs.heightMm = mm;
-      } else {
-        cs.depthMm = mm;
-      }
-      sp.curveArchSpec = cs;
-      return { ...current, spec: sp as unknown as Record<string, unknown> };
-    });
-  },
-    [updateRow, draft.workshopStandards?.cabinetCalc],
-  );
+  const handleDimensionMmUpdate = useRowDimensionUpdate(storeHook);
 
   return (
     <section
@@ -2440,11 +2467,6 @@ export function StudioCommandGrid({
           </button>
         </div>
 
-        <span className="text-[9px] text-[#8d939e]">
-          {activeBottomTab === 'bom_table'
-            ? 'خروجی تجمیع‌شده قطعات، مسیر تولید و برش‌لیست'
-            : 'ورود سریع، درخت لت‌ها و کنترل گروهی'}
-        </span>
       </div>
 
       {activeBottomTab === 'bom_table' ? (
@@ -2625,14 +2647,7 @@ export function StudioCommandGrid({
           </CadTip>
           <CadTip label="افزودن مونتاژ خالی" side="top">
             <button type="button" data-testid="grid-add-blank-assembly-btn" aria-label="افزودن مونتاژ خالی"
-              onClick={() => {
-                addRow({
-                  kind: 'PARAMETRIC_ASSEMBLY', studioRowId: createRowId('assembly'), quantity: 1,
-                  label: 'مونتاژ سفارشی',
-                  spec: createBlankFurnitureAssembly(draft.projectDefaults.thicknessMm, draft.projectDefaults.materialId) as unknown as Record<string, unknown>,
-                });
-                useStudioStore.getState().setActiveInspectorTab('parametric_builder');
-              }}
+              onClick={addBlankAssembly}
               className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border border-[#3c3e45] bg-[#28292d] text-[#d9dde4] hover:border-[#2f7fe0]">
               <Plus className="h-3.5 w-3.5" />
             </button>
@@ -3611,8 +3626,7 @@ export function StudioCommandGrid({
             {draft.rows.length === 0 && (
               <tr>
                 <td colSpan={totalColSpan} className="py-6 text-center text-[#9ca3af]">
-                  ردیفی ثبت نشده است. از ابزارهای سمت راست (هلال هود، کافی‌بار، ستون، درب) یا ورود
-                  سریع (<span dir="ltr" style={{ unicodeBidi: 'isolate' }} className="font-mono text-[#7dd3fc]">400*716*2</span>) استفاده کنید.
+                  هنوز قطعه‌ای اضافه نشده است.
                 </td>
               </tr>
             )}

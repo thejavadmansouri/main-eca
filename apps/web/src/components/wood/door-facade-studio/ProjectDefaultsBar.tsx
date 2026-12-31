@@ -472,6 +472,8 @@ export function ProjectDefaultsBar({
     <header
       dir="rtl"
       data-testid="project-defaults-bar"
+      role="group"
+      aria-label="متریال و تنظیمات ساخت"
       className={`relative z-[45] flex min-h-[28px] flex-wrap items-center justify-between gap-1 border-b px-2 py-0.5 text-[9.5px] ${CAD_THEME.optionBarBg}`}
     >
       {/* Right-to-Left Compact CAD Project Defaults Option Bar */}
@@ -711,7 +713,7 @@ export function ProjectDefaultsBar({
           >
             <ShieldCheck className="h-3 w-3 text-[#5ca7f8]" />
             <span className="sr-only">{verificationMeta.labelFa}</span>
-            <span aria-hidden className="hidden 2xl:inline">کالیبره</span>
+            <span aria-hidden>کارگاه</span>
           </button>
         </CadTip>
 
@@ -743,7 +745,7 @@ export function ProjectDefaultsBar({
         <span className="h-3.5 w-px bg-[#3c3e45]" aria-hidden />
 
         {/* 50-step Undo / Redo */}
-        <div className="inline-flex items-center gap-0.5">
+        {!state.isShapeStudioOpen && <div className="inline-flex items-center gap-0.5">
           <CadTip label={`بازگشت (${undoStack.length}/50)`} shortcut="Ctrl+Z">
             <button
               type="button"
@@ -766,7 +768,7 @@ export function ProjectDefaultsBar({
               <Redo2 className="h-3 w-3" />
             </button>
           </CadTip>
-        </div>
+        </div>}
 
         {/* Autosave status */}
         <CadTip

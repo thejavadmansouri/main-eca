@@ -430,6 +430,9 @@ class ChatRepository @Inject constructor(
     ): ApiResult<ToggleReactionResponseDto> =
         safeApiCall { api.toggleMessageReaction(messageId, ToggleReactionRequestDto(emoji)) }
 
+    suspend fun editMessage(messageId: String, content: String): ApiResult<ChatMessageDto> =
+        safeApiCall { api.editChatMessage(messageId, mapOf("content" to content.trim())) }
+
     suspend fun togglePin(messageId: String): ApiResult<TogglePinResponseDto> =
         safeApiCall { api.toggleMessagePin(messageId) }
 

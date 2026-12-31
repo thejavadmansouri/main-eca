@@ -92,7 +92,7 @@ describe("NestingPanel Integrated Workflows", () => {
     expect(screen.getByText("جهت برش اول")).toBeTruthy();
 
     // باز کردن دیالوگ مقایسه سایز ورق (Which sheet?) به‌صورت غیرهم‌زمان و سپس اعمال سایز پیشنهادی
-    fireEvent.click(screen.getByRole("button", { name: /کدام سایز ورق به‌صرفه‌تر است/ }));
+    fireEvent.click(screen.getByRole("button", { name: /مقایسه اندازه ورق/ }));
     expect(screen.getByText(/مقایسه سایز ورق خام/)).toBeTruthy();
     await waitFor(() => {
       expect(screen.getAllByRole("button", { name: /اعمال/ }).length).toBeGreaterThan(0);

@@ -1,4 +1,8 @@
 'use client';
+import {RenderDialog} from './RenderDialog';
+import { fitModel, solidBounds } from './model-framing';
+import { InteriorEditor } from './InteriorEditor';
+import {renderStill} from './studio-still';
 
 import * as React from 'react';
 import * as THREE from 'three';
@@ -21,6 +25,9 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { CadTip } from './StudioTooltip';
+import { contextHits } from './workspace/part-hit';
+import { boardRef } from './piece-pair';
+import { createPieceHover, findPickedPiece, outlinePickedPiece, pieceInstance, type PickedPiece } from './picked-part-outline';
 import type { ParametricAssemblySpec } from '@warehouse-os/wood-engine';
 import {
   countHiddenSceneItems,
@@ -53,6 +60,7 @@ import {
 } from './three-scene-builder';
 
 export interface SavedCameraPose {
+  manual?: boolean;
   position: [number, number, number];
   target: [number, number, number];
 }
@@ -157,14 +165,23 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
   const [cameraPreset, setCameraPreset] = React.useState<Viewer3DCameraPreset>('isometric');
   const [curveOrientationOverride, setCurveOrientationOverride] =
     React.useState<Viewer3DCurveOrientation | null>(null);
-  const [pickedPart, setPickedPart] = React.useState<{
-    rowId: string;
-    partKey: string;
+  const [pickedPart, setPickedPart] = React.useState<PickedPiece & {
+    pairing: boolean;
     partId: string | null;
     faceId: string | null;
     isPlate: boolean;
     labelFa: string;
   } | null>(null);
+  const pickedBody = pickedPart && draft.rows.find(r=>r.kind==='PARAMETRIC_ASSEMBLY' && r.studioRowId===pickedPart.rowId);
+  const clearPick = React.useCallback(() => {
+    const state = useStudioStore.getState();
+    setPickedPart(null);
+    state.clearSelectedPartPair();
+    state.setSelectedRows([]);
+    if (state.draft.rows.some(r => r.studioRowId === state.activeRowId && r.kind === 'FLAT_PANEL'))
+      state.setActiveRow(null);
+    state.setActiveFace(null);
+  }, []);
   const [xrayBody, setXrayBody] = React.useState<boolean>(false);
   const [webglUnavailable, setWebglUnavailable] = React.useState<boolean>(false);
 
@@ -182,6 +199,12 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
   const selectedPartPair = useStudioStore(s => s.selectedPartPair);
   const selectedParts = useStudioStore(s => s.selectedParts);
   const pairAnchorPart = useStudioStore(s => s.pairAnchorPart);
+  const choosingSecond = useStudioStore(s => s.activeTool === 'pair_connect');
+  React.useEffect(() => {
+    if (!choosingSecond || !pairAnchorPart) return;
+    setSceneIsolation(null);
+    if (pairAnchorPart.kind === 'STANDALONE_ROW' && draft.rows.length > 1) setScope('whole_order');
+  }, [choosingSecond, pairAnchorPart, draft.rows.length, setSceneIsolation]);
   const showLiveCollisions = useStudioStore(s => s.showLiveCollisions);
   const setShowLiveCollisions = useStudioStore(s => s.setShowLiveCollisions);
   const startPairConnectFromPart = useStudioStore(s => s.startPairConnectFromPart);
@@ -200,7 +223,8 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
 
   React.useEffect(() => {
     setCurveOrientationOverride(null);
-    setPickedPart(null);
+    // A click in the whole order can change the row in the same event.
+    setPickedPart(prev => prev?.rowId === activeRowId ? prev : null);
   }, [activeRowId]);
 
   React.useEffect(() => {
@@ -245,20 +269,37 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
     [curveOrientationOverride, activeCurveRow, draft],
   );
 
+  // A horizontal board and an upright side need different framing. Keep the
+  // user's camera when editing the finish or returning to the same plane.
+  const panelRotation = activeCompiledRow?.kind === 'FLAT_PANEL'
+    ? activeCompiledRow.placements3D.find(p => p.partKey === 'panel')?.rotationRad : undefined;
+  const panelView = panelRotation?.x ? ':top' : panelRotation?.y ? (panelRotation.y < 0 ? ':left' : ':right') : '';
+  const assembly = activeCompiledRow?.placements3D.find(p => p.parentAssemblyId?.startsWith('board:'))?.parentAssemblyId;
   const cameraContextKey =
     scope === 'whole_order'
       ? `whole_order:${effectiveCurveOrientation}`
-      : `row:${activeRowId ?? '__none__'}:${effectiveCurveOrientation}`;
+      : assembly ?? `row:${activeRowId ?? '__none__'}:${effectiveCurveOrientation}${panelView}`;
 
+  const viewerRef = React.useRef<HTMLDivElement | null>(null);
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const rendererRef = React.useRef<THREE.WebGLRenderer | null>(null);
   const cameraRef = React.useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = React.useRef<OrbitControls | null>(null);
   const builtSceneRef = React.useRef<BuiltStudioScene | null>(null);
+  const selectedPieceRef = React.useRef<THREE.Object3D | null>(null);
+  const clearHoverRef = React.useRef<(() => void) | null>(null);
   const rafIdRef = React.useRef<number | null>(null);
   const cameraContextKeyRef = React.useRef<string>(cameraContextKey);
   cameraContextKeyRef.current = cameraContextKey;
   const lastFramedContextKeyRef = React.useRef<string | null>(null);
+  const manualCamera = React.useRef(false);
+  const frameVisible = React.useCallback(() => {
+    const camera=cameraRef.current, controls=controlsRef.current, scene=builtSceneRef.current;
+    if (!camera || !controls || !scene || manualCamera.current) return;
+    fitModel(camera,controls.target,solidBounds(scene.rootGroup));
+    controls.maxDistance=Math.max(15000,camera.position.distanceTo(controls.target)*5);
+    controls.update();
+  },[]);
   const displayStateRef = React.useRef({
     displayMode,
     explosionPct,
@@ -288,6 +329,7 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
     if (!camera) return;
     const target = controls ? controls.target : new THREE.Vector3(0, 0, 0);
     savedCameraPoseByContext.set(ctxKey, {
+      manual:manualCamera.current,
       position: [camera.position.x, camera.position.y, camera.position.z],
       target: [target.x, target.y, target.z],
     });
@@ -295,6 +337,7 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
 
   const applyCameraPreset = React.useCallback(
     (preset: Viewer3DCameraPreset) => {
+      manualCamera.current=false;
       setCameraPreset(preset);
       const camera = cameraRef.current;
       const built = builtSceneRef.current;
@@ -307,6 +350,7 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
       } else {
         camera.lookAt(pose.target);
       }
+      frameVisible();
       const ctxKey = cameraContextKeyRef.current;
       lastFramedContextKeyRef.current = ctxKey;
       persistCameraPose(ctxKey);
@@ -314,7 +358,7 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
         rendererRef.current.render(built.scene, camera);
       }
     },
-    [persistCameraPose],
+    [persistCameraPose,frameVisible],
   );
 
   const focusPickedPart = React.useCallback(() => {
@@ -322,14 +366,9 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
     const camera = cameraRef.current;
     const built = builtSceneRef.current;
     if (!camera || !built) return;
-    let targetObj: THREE.Object3D | null = null;
-    built.rootGroup.traverse(obj => {
-      if (targetObj) return;
-      if (obj.userData?.partKey === pickedPart.partKey && obj.userData?.studioRowId === pickedPart.rowId) {
-        targetObj = obj;
-      }
-    });
+    const targetObj = findPickedPiece(built.rootGroup, pickedPart);
     if (!targetObj) return;
+    manualCamera.current=true;
     const box = new THREE.Box3().setFromObject(targetObj);
     const pose = computeFocusPoseForBox3(box, camera.fov, camera.aspect, camera.position);
     camera.position.copy(pose.position);
@@ -362,14 +401,41 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [compiledPlan, draft, activeRowId, activeFaceId, scope, effectiveCurveOrientation]);
 
+  // Keep selection from the drawing and inspector in sync with the physical copy in 3D.
+  const drawingPick = React.useMemo(()=>{
+    if (!activeFaceId?.startsWith('part:') || !activeCompiledRow?.parametricAssembly) return;
+    const part=activeCompiledRow.parametricAssembly.parts.find(p=>activeFaceId.startsWith('part:'+p.partId+':'));
+    if (!part) return;
+    const instances=activeCompiledRow.placements3D.filter(p=>p.partKey===part.partKey);
+    if (instances.length===1) return {rowId:activeCompiledRow.studioRowId,partKey:part.partKey,
+      instance:instances[0]!.pieceInstanceId};
+  },[activeFaceId,activeCompiledRow]);
+  React.useEffect(()=>{
+    if (pickedPart && !pickedPart.pairing &&
+        ((pickedPart.faceId?.startsWith('part:') && activeFaceId!==pickedPart.faceId) ||
+          !findPickedPiece(builtScene.rootGroup,pickedPart))) setPickedPart(null);
+  },[activeFaceId,builtScene,pickedPart]);
+
+  // Detach before the scene's passive cleanup disposes its geometry.
+  React.useLayoutEffect(() => {
+    const focus = pickedPart && !pickedPart.pairing ? pickedPart : drawingPick;
+    const piece = focus && !pairPartA ? findPickedPiece(builtScene.rootGroup,focus) : null;
+    selectedPieceRef.current = piece ?? null;
+    const remove = piece ? outlinePickedPiece(piece) : undefined;
+    if (builtSceneRef.current === builtScene && rendererRef.current && cameraRef.current) {
+      rendererRef.current.render(builtScene.scene, cameraRef.current);
+    }
+    return () => {
+      clearHoverRef.current?.();
+      selectedPieceRef.current = null;
+      remove?.();
+    };
+  }, [builtScene, pickedPart,drawingPick,pairPartA]);
+
   // Keep builtSceneRef synced, preserve camera on edits within same context, and re-apply visibility/mode
   React.useEffect(() => {
-    const prev = builtSceneRef.current;
+    const viewer = viewerRef.current;
     builtSceneRef.current = builtScene;
-
-    if (prev && prev.scene !== builtScene.scene) {
-      disposeThreeHierarchy(prev.scene);
-    }
 
     const dState = displayStateRef.current;
     applySceneDisplayMode(builtScene.rootGroup, dState.displayMode, dState.explosionPct, {
@@ -387,6 +453,7 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
       const ctxKey = cameraContextKeyRef.current;
       if (shouldResetCameraOnSceneUpdate(lastFramedContextKeyRef.current, ctxKey)) {
         const saved = savedCameraPoseByContext.get(ctxKey);
+        manualCamera.current=!!saved?.manual;
         if (saved) {
           camera.position.set(saved.position[0], saved.position[1], saved.position[2]);
           if (controlsRef.current) {
@@ -411,6 +478,7 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
         }
         lastFramedContextKeyRef.current = ctxKey;
       }
+      frameVisible();
       if (rendererRef.current) {
         rendererRef.current.render(builtScene.scene, camera);
       }
@@ -418,8 +486,13 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
 
     return () => {
       if (builtSceneRef.current === builtScene) {
-        disposeThreeHierarchy(builtScene.scene);
         builtSceneRef.current = null;
+        // Unmount frees GPU resources synchronously. With a connected host React
+        // can still reconnect this same scene during a Strict Mode effect replay.
+        if (!viewer?.isConnected) disposeThreeHierarchy(builtScene.scene);
+        else queueMicrotask(()=>{
+          if (builtSceneRef.current!==builtScene) disposeThreeHierarchy(builtScene.scene);
+        });
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -429,6 +502,7 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
   React.useEffect(() => {
     const built = builtSceneRef.current;
     if (!built) return;
+    clearHoverRef.current?.();
     applySceneDisplayMode(built.rootGroup, displayMode, explosionPct, {
       isolatedPartKey,
       isolatedRowId,
@@ -438,10 +512,11 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
       pairOtherParts,
       collidingPartIds,
     });
+    frameVisible();
     if (rendererRef.current && cameraRef.current) {
       rendererRef.current.render(built.scene, cameraRef.current);
     }
-  }, [displayMode, explosionPct, isolatedPartKey, isolatedRowId, xrayBody, pairPartA, pairPartB, pairOtherParts, collidingPartIds]);
+  }, [displayMode, explosionPct, isolatedPartKey, isolatedRowId, xrayBody, pairPartA, pairPartB, pairOtherParts, collidingPartIds,frameVisible]);
 
   // Initialize WebGLRenderer, PerspectiveCamera, OrbitControls, ResizeObserver & RAF loop
   React.useEffect(() => {
@@ -467,7 +542,7 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
         canvas,
         antialias: true,
         alpha: false,
-        powerPreference: 'high-performance',
+        powerPreference: 'low-power',
       });
     } catch {
       setWebglUnavailable(true);
@@ -486,7 +561,7 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
-    controls.minDistance = 80;
+    controls.minDistance = 2;
     controls.maxDistance = 15_000;
     controlsRef.current = controls;
 
@@ -499,6 +574,7 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
       });
       const ctxKey = cameraContextKeyRef.current;
       const saved = savedCameraPoseByContext.get(ctxKey);
+      manualCamera.current=!!saved?.manual;
       if (saved) {
         camera.position.set(saved.position[0], saved.position[1], saved.position[2]);
         controls.target.set(saved.target[0], saved.target[1], saved.target[2]);
@@ -512,10 +588,27 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
         controls.target.copy(pose.target);
       }
       controls.update();
+      frameVisible();
       lastFramedContextKeyRef.current = ctxKey;
     }
 
+    const requestFrame = () => {
+      if (rafIdRef.current !== null) return;
+      rafIdRef.current = window.requestAnimationFrame(() => {
+        rafIdRef.current = null;
+        controls.update();
+        if (builtSceneRef.current) renderer.render(builtSceneRef.current.scene, camera);
+      });
+    };
+    let interacting=false;
+    const startMove=()=>{interacting=true;};
+    const endMove=()=>{interacting=false;};
+    controls.addEventListener('start',startMove);
+    controls.addEventListener('end',endMove);
     const onControlsChange = () => {
+      if (interacting) manualCamera.current=true;
+      clearHoverRef.current?.();
+      requestFrame();
       const ctxKey = cameraContextKeyRef.current;
       if (lastFramedContextKeyRef.current === ctxKey) {
         persistCameraPose(ctxKey);
@@ -528,40 +621,29 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
       resizeObserver = new ResizeObserver(entries => {
         const entry = entries[0];
         if (!entry || !rendererRef.current || !cameraRef.current) return;
+        clearHoverRef.current?.();
         const w = Math.max(100, entry.contentRect.width);
         const h = Math.max(100, entry.contentRect.height);
         cameraRef.current.aspect = w / h;
         cameraRef.current.updateProjectionMatrix();
         rendererRef.current.setSize(w, h, false);
+        frameVisible();
+        requestFrame();
       });
       resizeObserver.observe(container);
     }
 
-    const animate = () => {
-      rafIdRef.current = window.requestAnimationFrame(animate);
-      controls.update();
-      if (builtSceneRef.current) {
-        renderer.render(builtSceneRef.current.scene, camera);
-      }
-    };
-    rafIdRef.current = window.requestAnimationFrame(animate);
+    requestFrame();
 
-    // 3D click raycasting (distinguishes click vs orbit drag via <5px travel)
+    // Hover, click and context menus must resolve the same visible piece.
     const raycaster = new THREE.Raycaster();
-    let downX = 0;
-    let downY = 0;
-    const onPointerDown = (ev: PointerEvent) => {
-      downX = ev.clientX;
-      downY = ev.clientY;
-    };
-    const onPointerUp = (ev: PointerEvent) => {
-      if (ev.button !== 0 && ev.button !== 2) return;
-      if (Math.hypot(ev.clientX - downX, ev.clientY - downY) > 5) return;
+    const ndc = new THREE.Vector2();
+    const pieceAt = (ev: MouseEvent) => {
       const built = builtSceneRef.current;
-      if (!built || !cameraRef.current) return;
+      if (!built || !cameraRef.current) return null;
       const rect = renderer.domElement.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      const ndc = new THREE.Vector2(
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      ndc.set(
         ((ev.clientX - rect.left) / rect.width) * 2 - 1,
         -((ev.clientY - rect.top) / rect.height) * 2 + 1,
       );
@@ -573,79 +655,140 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
         while (obj && !obj.userData?.partKey) {
           obj = obj.parent;
         }
-        if (obj && !obj.visible) continue;
-        if (obj?.userData?.studioRowId && obj.userData?.partKey) {
-          const rId = String(obj.userData.studioRowId);
-          const pKey = String(obj.userData.partKey);
-          const partId = typeof obj.userData.partId === 'string' ? obj.userData.partId : null;
-          if (obj.userData.partKind === 'SUB_ASSEMBLY') continue;
-          const isPlate = Boolean(obj.userData.isColumnPlate) || isPlate3DPartKey(pKey);
-          const plateZMm =
-            typeof obj.userData.plateZMm === 'number' ? obj.userData.plateZMm : undefined;
-          const curState = useStudioStore.getState();
-          const prevAnchor = resolveAnchorPartRefFromState(curState);
-          const hitRow = curState.draft.rows.find(r => r.studioRowId === rId);
-          let faceId: string | null;
-          let labelFa: string;
-          let resolvedPartId: string | null = partId;
-          let refKind: StudioPartRef['kind'] = 'STANDALONE_ROW';
-          if (hitRow?.kind === 'PARAMETRIC_ASSEMBLY') {
-            const pPart = findParametricPartForKey(
-              hitRow.spec as unknown as ParametricAssemblySpec,
-              pKey,
-              partId,
-            );
-            faceId = pPart ? `part:${pPart.partId}:FRONT` : null;
-            labelFa = pPart?.label || format3DPartLabelFa(pKey, faceId, plateZMm);
-            resolvedPartId = pPart?.partId ?? partId;
-            refKind = 'PARAMETRIC_PART';
-          } else {
-            faceId = deriveFaceIdFrom3DPartKey(pKey);
-            const bomItem = curState.compiledPlan.rows
-              .find(r => r.studioRowId === rId)
-              ?.bomItems.find(b => (partId && b.partId === partId) || b.partKey === pKey);
-            labelFa = bomItem?.partName || format3DPartLabelFa(pKey, faceId, plateZMm);
-            if (hitRow?.kind === 'COLUMN' && !isPlate) {
-              refKind = 'COLUMN_STAVE';
-              resolvedPartId = faceId;
-            } else if (hitRow?.kind === 'COMPOSITE_PROJECT') {
-              refKind = 'COMPOSITE_SUBITEM';
-              resolvedPartId = faceId;
-            } else {
-              refKind = 'STANDALONE_ROW';
-              resolvedPartId = rId;
-            }
-          }
+        let parent: THREE.Object3D | null = hit.object;
+        while (parent?.visible) parent = parent.parent;
+        if (parent) continue;
+        if (obj?.userData.studioRowId && obj.userData.partKind !== 'SUB_ASSEMBLY') return obj;
+      }
+      return null;
+    };
 
-          const hitRef: StudioPartRef = {
-            rowId: rId,
-            partKey: pKey,
-            partId: resolvedPartId,
-            faceId,
-            labelFa,
-            kind: refKind,
-          };
+    const hover = createPieceHover(
+      event => {
+        const piece = pieceAt(event);
+        return piece === selectedPieceRef.current ? null : piece;
+      },
+      () => {
+        const built = builtSceneRef.current;
+        if (built) renderer.render(built.scene, camera);
+      },
+    );
+    clearHoverRef.current = hover.clear;
 
-          if (ev.ctrlKey || ev.metaKey || curState.activeTool === 'pair_connect') {
-            curState.selectPartForPairing(hitRef, prevAnchor);
-            setPickedPart({ rowId: rId, partKey: pKey, partId, faceId, isPlate, labelFa });
-            break;
-          }
+    let downX = 0;
+    let downY = 0;
+    const onPointerDown = (ev: PointerEvent) => {
+      hover.clear();
+      downX = ev.clientX;
+      downY = ev.clientY;
+      if (ev.button === 0) container.focus({ preventScroll: true });
+    };
+    const pick = (ev: MouseEvent) => {
+      const context = ev.type === 'contextmenu';
+      if (context) contextHits.set(ev, null);
+      else if (ev.button !== 0 || Math.hypot(ev.clientX - downX, ev.clientY - downY) > 5) return;
+      const obj = pieceAt(ev);
+      if (!obj) {
+        if (!context && !ev.ctrlKey && !ev.metaKey && useStudioStore.getState().activeTool !== 'pair_connect') {
+          clearPick();
+        }
+        return;
+      }
 
-          setActiveRow(rId);
-          if (faceId) setActiveFace(faceId);
-          setPickedPart({ rowId: rId, partKey: pKey, partId, faceId, isPlate, labelFa });
-          break;
+      const rId = String(obj.userData.studioRowId);
+      const pKey = String(obj.userData.partKey);
+      const partId = typeof obj.userData.partId === 'string' ? obj.userData.partId : null;
+      const isPlate = Boolean(obj.userData.isColumnPlate) || isPlate3DPartKey(pKey);
+      const plateZMm =
+        typeof obj.userData.plateZMm === 'number' ? obj.userData.plateZMm : undefined;
+      const curState = useStudioStore.getState();
+      const prevAnchor = resolveAnchorPartRefFromState(curState);
+      const hitRow = curState.draft.rows.find(r => r.studioRowId === rId);
+      let faceId: string | null;
+      let labelFa: string;
+      let resolvedPartId: string | null = partId;
+      let refKind: StudioPartRef['kind'] = 'STANDALONE_ROW';
+      if (hitRow?.kind === 'PARAMETRIC_ASSEMBLY') {
+        const pPart = findParametricPartForKey(
+          hitRow.spec as unknown as ParametricAssemblySpec,
+          pKey,
+          partId,
+        );
+        faceId = pPart ? `part:${pPart.partId}:FRONT` : null;
+        labelFa = pPart?.label || format3DPartLabelFa(pKey, faceId, plateZMm);
+        resolvedPartId = pPart?.partId ?? partId;
+        refKind = 'PARAMETRIC_PART';
+      } else {
+        faceId = deriveFaceIdFrom3DPartKey(pKey);
+        if (hitRow?.kind === 'COMPOSITE_PROJECT') {
+          const subs = hitRow.spec.subItems as {subItemId:string}[] | undefined;
+          faceId = subs?.find(s => pKey === 'sub-'+s.subItemId)?.subItemId ?? pKey;
+        }
+        const bomItem = curState.compiledPlan.rows
+          .find(r => r.studioRowId === rId)
+          ?.bomItems.find(b => (partId && b.partId === partId) || b.partKey === pKey);
+        labelFa = hitRow?.kind === 'FLAT_PANEL' && (hitRow.label || hitRow.spec.panelRole)
+          ? boardRef(hitRow).labelFa : bomItem?.partName || format3DPartLabelFa(pKey, faceId, plateZMm);
+        if (hitRow?.kind === 'COLUMN' && !isPlate) {
+          refKind = 'COLUMN_STAVE';
+          resolvedPartId = faceId;
+        } else if (hitRow?.kind === 'COMPOSITE_PROJECT') {
+          refKind = 'COMPOSITE_SUBITEM';
+          resolvedPartId = faceId;
+        } else {
+          refKind = 'STANDALONE_ROW';
+          resolvedPartId = rId;
         }
       }
+
+      if (context) {
+        contextHits.set(ev, { rowId: rId, partKey: pKey, partId: resolvedPartId ?? undefined, partLabel: labelFa, faceId: isPlate ? pKey : faceId });
+        return;
+      }
+      const hitRef: StudioPartRef = {
+        rowId: rId,
+        partKey: pKey,
+        partId: resolvedPartId,
+        faceId,
+        labelFa,
+        kind: refKind,
+      };
+
+      const pairing = ev.ctrlKey || ev.metaKey || curState.activeTool === 'pair_connect';
+      if (pairing) {
+        curState.selectPartForPairing(hitRef, prevAnchor);
+      } else {
+        curState.clearSelectedPartPair();
+        setActiveRow(rId);
+        curState.setSelectedRows(hitRow?.kind === 'FLAT_PANEL' ? [rId] : []);
+        setActiveFace(faceId);
+      }
+      setPickedPart({
+        rowId: rId, partKey: pKey, instance: pieceInstance(obj),
+        partId, faceId, isPlate, labelFa, pairing,
+      });
     };
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
-    renderer.domElement.addEventListener('pointerup', onPointerUp);
+    renderer.domElement.addEventListener('pointermove', hover.move);
+    renderer.domElement.addEventListener('pointerleave', hover.clear);
+    renderer.domElement.addEventListener('pointercancel', hover.clear);
+    window.addEventListener('blur', hover.clear);
+    renderer.domElement.addEventListener('pointerup', pick);
+    renderer.domElement.addEventListener('contextmenu', pick);
 
     return () => {
+      controls.removeEventListener('start',startMove);
+      controls.removeEventListener('end',endMove);
       controls.removeEventListener('change', onControlsChange);
+      clearHoverRef.current = null;
+      hover.clear();
+      renderer.domElement.removeEventListener('pointermove', hover.move);
+      renderer.domElement.removeEventListener('pointerleave', hover.clear);
+      renderer.domElement.removeEventListener('pointercancel', hover.clear);
+      window.removeEventListener('blur', hover.clear);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
-      renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      renderer.domElement.removeEventListener('pointerup', pick);
+      renderer.domElement.removeEventListener('contextmenu', pick);
       if (rafIdRef.current !== null) {
         window.cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
@@ -657,9 +800,6 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
       controls.dispose();
       controlsRef.current = null;
       cameraRef.current = null;
-      if (builtSceneRef.current) {
-        disposeThreeHierarchy(builtSceneRef.current.scene);
-      }
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
@@ -674,6 +814,7 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
   return (
     <div
       dir="rtl"
+      ref={viewerRef}
       data-testid="studio-viewer-3d"
       data-display-mode={displayMode}
       data-row-scope={scope}
@@ -686,6 +827,12 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
     >
       {/* 3D Viewer Monochrome CAD HUD Toolbar */}
       <div className="flex min-h-[26px] flex-wrap items-center justify-between gap-1 border-b border-[#141517] bg-[#212226] px-2 py-0.5 text-[9.5px]">
+        {hasRows && !webglUnavailable && <RenderDialog capture={(light,finish,hd)=>{
+          const renderer=rendererRef.current,camera=cameraRef.current,built=builtSceneRef.current;
+          if(!renderer||!camera||!built) throw Error('Viewer unavailable');
+          try { return renderStill(renderer,built.rootGroup,camera,light,finish,hd); }
+          finally { renderer.render(built.scene,camera); }
+        }}/>}
         {/* Display Modes (Icon-First + Hover Tooltip) */}
         <div
           role="tablist"
@@ -724,10 +871,10 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
             aria-label="محدوده نمایش سه‌بعدی"
             className="inline-flex h-[22px] overflow-hidden rounded-[2px] border border-[#3c3e45] bg-[#1d1e21]"
           >
-            <CadTip label="فقط ردیف فعال" side="bottom">
+            <CadTip label={assembly ? 'مونتاژ فعال' : 'فقط ردیف فعال'} side="bottom">
               <button
                 type="button"
-                aria-label="ردیف فعال"
+                aria-label={assembly ? 'مونتاژ فعال' : 'ردیف فعال'}
                 aria-pressed={scope === 'active_row'}
                 data-testid="viewer3d-scope-active"
                 onClick={() => setScope('active_row')}
@@ -931,7 +1078,13 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
         data-ctx-face-id={pickedPart?.faceId ?? activeFaceId ?? undefined}
         className="relative min-h-[260px] flex-1"
       >
-        <div ref={containerRef} className="h-full w-full" />
+        <div ref={containerRef} tabIndex={-1} className="h-full w-full outline-none"
+          onKeyDown={event => {
+            if (event.key === 'Escape' && pickedPart && !pickedPart.pairing) {
+              clearPick();
+            }
+          }}
+        />
 
         {/* AutoCAD Interactive Monochrome ViewCube HUD */}
         <div
@@ -1012,7 +1165,7 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
           </svg>
         </div>
 
-        {pickedPart && (
+        {pickedPart && !pickedPart.pairing && !pairPartA && (
           <div
             data-testid="viewer3d-picked-part-bar"
             className="absolute top-2 right-2 z-10 flex flex-wrap items-center gap-1.5 rounded border border-[#38bdf8]/50 bg-[#1c1e22]/90 px-2.5 py-1 text-[11px] shadow-lg backdrop-blur"
@@ -1020,6 +1173,7 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
             <span className="font-medium text-[#e5e7eb]">
               انتخاب‌شده: <strong className="text-[#7dd3fc]">{pickedPart.labelFa}</strong>
             </span>
+            {pickedBody && <InteriorEditor key={pickedPart.partKey} row={pickedBody} partKey={pickedPart.partKey}/>}
             <button
               type="button"
               data-testid="viewer3d-edit-picked-part"

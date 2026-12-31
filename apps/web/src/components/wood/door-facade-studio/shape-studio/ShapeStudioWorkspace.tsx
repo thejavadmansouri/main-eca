@@ -1,5 +1,7 @@
 'use client';
 
+import { rectangleLimit } from './rectangle';
+import { ignoreStudioKey } from '../use-row-editing';
 import * as React from 'react';
 import {
   CABINET_SHAPES_LIBRARY,
@@ -13,6 +15,8 @@ import {
   exportShapeDocumentDxf,
   solveShapeDocument,
   mirrorPolyarc,
+  normalizePolyarc,
+  scalePolyarcToBox,
   transformPolyarc,
   type CabinetShapeCategory,
   type PolyarcGeom,
@@ -121,7 +125,9 @@ export function ShapeStudioWorkspace({
   );
   const { doc } = activeTab;
 
-  const [sidePane, setSidePane] = React.useState<'LIBRARY' | 'TOOLS'>('LIBRARY');
+  const [panes, setPanes] = React.useState<Record<string, 'LIBRARY' | 'TOOLS'>>({});
+  const sidePane = panes[doc.id] ?? (doc.kind === 'SHAPE_CANVAS' ? 'LIBRARY' : 'TOOLS');
+  const setSidePane = (pane: 'LIBRARY' | 'TOOLS') => setPanes(all => ({ ...all, [doc.id]: pane }));
   const [libCategory, setLibCategory] = React.useState<CabinetShapeCategory | 'ALL'>('ALL');
   const [libSearch, setLibSearch] = React.useState('');
   const [filletRadiusMm, setFilletRadiusMm] = React.useState(60);
@@ -133,6 +139,7 @@ export function ShapeStudioWorkspace({
   const svgRef = React.useRef<SVGSVGElement | null>(null);
   const dragRef = React.useRef<{
     kind: 'NODE' | 'BULGE' | 'LAYER';
+    recorded?: boolean;
     idx?: number;
     layerId?: string;
     startX?: number;
@@ -211,7 +218,10 @@ export function ShapeStudioWorkspace({
       setCursorText(`X: ${Math.round(wp.xMm)}  Y: ${Math.round(wp.yMm)}`);
 
       if (d.kind === 'NODE' && d.idx !== undefined) {
-        store.updateCanvasNode(d.idx, wp.xMm, wp.yMm, false);
+        const node = doc.canvasGeom.nodes[d.idx];
+        if (!node || (node.xMm === wp.xMm && node.yMm === wp.yMm)) return;
+        store.updateCanvasNode(d.idx, wp.xMm, wp.yMm, !d.recorded);
+        d.recorded = true;
       } else if (d.kind === 'BULGE' && d.idx !== undefined) {
         const g = doc.canvasGeom;
         const a = g.nodes[d.idx];
@@ -225,18 +235,19 @@ export function ShapeStudioWorkspace({
             const my = (a.yMm + b.yMm) / 2;
             const sag = (wp.xMm - mx) * (-dy / ch) + (wp.yMm - my) * (dx / ch);
             const bulge = Math.abs(sag) < 10 ? 0 : Math.round(((2 * sag) / ch) * 100) / 100;
-            store.updateCanvasSegmentBulge(d.idx, bulge, false);
+            if (doc.canvasGeom.segments[d.idx]?.bulge === bulge) return;
+            store.updateCanvasSegmentBulge(d.idx, bulge, !d.recorded);
+            d.recorded = true;
           }
         }
       } else if (d.kind === 'LAYER' && d.layerId && d.startX !== undefined && d.startY !== undefined) {
-        store.updateLayer(
-          d.layerId,
-          {
-            xMm: Math.round(((d.origX ?? 0) + (wp.xMm - d.startX)) / Math.max(1, snap)) * Math.max(1, snap),
-            yMm: Math.round(((d.origY ?? 0) + (wp.yMm - d.startY)) / Math.max(1, snap)) * Math.max(1, snap),
-          },
-          false,
-        );
+        const grid = Math.max(1, snap);
+        const xMm = Math.round(((d.origX ?? 0) + wp.xMm - d.startX) / grid) * grid;
+        const yMm = Math.round(((d.origY ?? 0) + wp.yMm - d.startY) / grid) * grid;
+        const layer = doc.layers.find(l => l.id === d.layerId);
+        if (!layer || layer.locked || (layer.xMm === xMm && layer.yMm === yMm)) return;
+        store.updateLayer(d.layerId, { xMm, yMm }, !d.recorded);
+        d.recorded = true;
       }
     };
     const onUp = () => {
@@ -244,18 +255,30 @@ export function ShapeStudioWorkspace({
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
-  }, [activeTab.snapMm, doc.canvasGeom, getPointerWorld, store]);
+  }, [activeTab.snapMm, doc, getPointerWorld, store]);
 
   // Scoped keyboard shortcuts (Ctrl+C, Ctrl+V, Ctrl+Z, Ctrl+Y, Escape)
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing || e.altKey || (e.target instanceof HTMLElement && e.target.isContentEditable)) return;
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) {
+      if (ignoreStudioKey(e) || pasteModalOpen || projectModalOpen || dragRef.current) return;
+      if (!e.ctrlKey && !e.metaKey && (e.code === 'KeyG' || ['1','2','3'].includes(e.key))) {
+        e.preventDefault();
+        if (e.code === 'KeyG') store.toggleGrid();
+        else store.setViewportMode(e.key === '1' ? 'SPLIT' : e.key === '2' ? '2D' : '3D');
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        if (e.repeat) return;
+        const layer = doc.layers.find(l => l.id === activeTab.selectedLayerId);
+        if (layer && !layer.locked) store.deleteLayer(layer.id);
+        else if (!layer && doc.kind === 'SHAPE_CANVAS') store.deleteCanvasNode();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyC' || e.key.toLowerCase() === 'c')) {
@@ -279,7 +302,7 @@ export function ShapeStudioWorkspace({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [clipboard, store]);
+  }, [activeTab, clipboard, doc, pasteModalOpen, projectModalOpen, store]);
 
   const handleDownloadDxf = () => {
     const dxf = exportShapeDocumentDxf(doc);
@@ -312,8 +335,10 @@ export function ShapeStudioWorkspace({
   const maskId = `shape-mask-${doc.id}`;
   const clipId = `shape-clip-${doc.id}`;
 
+  const radiusLimit = doc.kind === 'SHAPE_CANVAS' && !activeTab.selectedLayerId
+    ? rectangleLimit(doc.canvasGeom) : 0;
+  const validRadius = filletRadiusMm > 0 && filletRadiusMm < radiusLimit;
   const canvasBounds = computePolyarcBounds(doc.canvasGeom);
-  const dxfSnippet = React.useMemo(() => exportShapeDocumentDxf(doc).split('\n').slice(0, 18).join('\n'), [doc]);
 
   return (
     <div
@@ -407,8 +432,8 @@ export function ShapeStudioWorkspace({
       )}
 
       {/* CAD Option Ribbon */}
-      <div className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-2 py-1 text-[10px] ${CAD_THEME.optionBarBg}`}>
-        <div className="flex flex-wrap items-center gap-1">
+      <div className={`cad-shape-options flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-2 py-1 text-[10px] ${CAD_THEME.optionBarBg}`}>
+        {!embedded && <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
             data-testid="shape-undo-btn"
@@ -447,15 +472,15 @@ export function ShapeStudioWorkspace({
             className={`inline-flex h-6 items-center gap-1 rounded-[2px] border px-2 disabled:opacity-40 ${CAD_THEME.primaryCta}`}
           >
             <ClipboardPaste className="h-3 w-3" />
-            <span>پیست در تب فعلی</span>
+            <span>چسباندن</span>
           </button>
           <span
             data-testid="shape-clipboard-badge"
             className="rounded-[2px] border border-[#3c3e45] bg-[#1d1e21] px-2 py-0.5 text-[10px] text-[#b2b5bd]"
           >
-            کلیپ‌بورد: {clipboard ? clipboard.nameFa : 'خالی'}
+            {clipboard?.nameFa}
           </span>
-        </div>
+        </div>}
 
         <div className="flex flex-wrap items-center gap-1.5">
           <div className="inline-flex h-6 items-center overflow-hidden rounded-[2px] border border-[#4a4d55] bg-[#1d1e21]">
@@ -481,6 +506,16 @@ export function ShapeStudioWorkspace({
           >
             <Grid className="h-3 w-3" />
           </button>
+          {radiusLimit > 0 && <form className="cad-radius" onSubmit={e=>{
+            e.preventDefault();
+            if (validRadius) store.roundCanvasRectangle(filletRadiusMm);
+          }}>
+            <label>شعاع <input type="number" dir="ltr" step="any" aria-label="شعاع چهار گوشه"
+              aria-invalid={!validRadius} value={filletRadiusMm || ''}
+              onChange={e=>setFilletRadiusMm(Number(e.target.value))}/> mm</label>
+            <button type="submit" disabled={!validRadius}>گردکردن چهار گوشه</button>
+            {!validRadius && <span role="alert">بیشتر از صفر و کمتر از {radiusLimit} میلی‌متر</span>}
+          </form>}
           <select
             aria-label="دقت اسنپ"
             value={activeTab.snapMm}
@@ -543,7 +578,7 @@ export function ShapeStudioWorkspace({
                   data-testid="shape-library-search"
                   value={libSearch}
                   onChange={e => setLibSearch(e.target.value)}
-                  placeholder="جستجو در ۶۰ شکل استاندارد..."
+                  placeholder="جست‌وجوی شکل"
                   className={`h-7 w-full rounded-[2px] border pr-7 pl-2 text-[10.5px] focus:outline-none ${CAD_THEME.inputBg}`}
                 />
               </div>
@@ -597,9 +632,7 @@ export function ShapeStudioWorkspace({
                         onClick={() =>
                           store.copyShape({
                             nameFa: s.nameFa,
-                            normGeom: s.geom,
-                            widthMm: s.defaultWidthMm,
-                            heightMm: s.defaultHeightMm,
+                            ...normalizePolyarc(scalePolyarcToBox(s.geom, s.defaultWidthMm, s.defaultHeightMm)),
                             sourceTabTitle: 'بانک اشکال',
                           })
                         }
@@ -614,8 +647,9 @@ export function ShapeStudioWorkspace({
             </div>
           ) : (
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-2.5 text-[10.5px]">
+              {doc.kind === 'SHAPE_CANVAS' ? <>
               <section className="space-y-1.5">
-                <h3 className="font-semibold text-white">ویرایش مسیر خط و قوس</h3>
+                <h3 className="font-semibold text-white">ویرایش مسیر</h3>
                 <div className="grid grid-cols-2 gap-1">
                   <button type="button" onClick={() => store.addCanvasNode()} className={`h-6 rounded-[2px] border ${CAD_THEME.pillIdle}`}>+ افزودن نقطه</button>
                   <button type="button" onClick={() => store.splitCanvasSegment()} className={`h-6 rounded-[2px] border ${CAD_THEME.pillIdle}`}>تقسیم ضلع</button>
@@ -637,7 +671,7 @@ export function ShapeStudioWorkspace({
               </section>
 
               <section className="space-y-1.5 border-t border-[#3c3e45] pt-2.5">
-                <h3 className="font-semibold text-white">گردکردن گوشه گره (Fillet)</h3>
+                <h3 className="font-semibold text-white">گردی گوشه</h3>
                 <label className="flex items-center justify-between gap-2 text-[#b2b5bd]">
                   <span>شعاع (mm)</span>
                   <input
@@ -666,7 +700,7 @@ export function ShapeStudioWorkspace({
                   </div>
                   <label className="block space-y-1">
                     <div className="flex justify-between text-[#b2b5bd]">
-                      <span>خیز نسبی (Bulge)</span>
+                      <span>خیز</span>
                       <span dir="ltr" className="font-mono text-[#e8e9ec]">{segInfo.bulge.toFixed(2)}</span>
                     </div>
                     <input
@@ -694,6 +728,23 @@ export function ShapeStudioWorkspace({
                 </section>
               )}
 
+              </> : <section className="space-y-3" data-testid="shape-host-properties">
+                <h3 className="font-semibold text-white">{SHAPE_HOST_DEFAULTS[doc.kind].labelFa}</h3>
+                {(['widthMm','heightMm','depthMm'] as const).map(field => <label key={doc.id + field + doc[field]}
+                  className="flex items-center justify-between gap-2 text-xs">
+                  {{widthMm:'عرض', heightMm:'ارتفاع', depthMm:'عمق'}[field]}
+                  <input type="number" dir="ltr" min={1} defaultValue={doc[field]} className={`h-8 w-20 rounded border px-2 ${CAD_THEME.inputBg}`}
+                    onKeyDown={e => {
+                      if (e.key === 'Escape') e.currentTarget.value = String(doc[field]);
+                      if (e.key === 'Enter' || e.key === 'Escape') e.currentTarget.blur();
+                    }}
+                    onBlur={e => {
+                      const value = e.currentTarget.valueAsNumber;
+                      if (Number.isFinite(value) && value >= 1 && value !== doc[field]) store.updateActiveDocMeta({[field]:value});
+                      else e.currentTarget.value = String(doc[field]);
+                    }}/>
+                </label>)}
+              </section>}
               {doc.kind === 'HOOD' && (
                 <section className="space-y-1.5 border-t border-[#3c3e45] pt-2.5">
                   <h3 className="font-semibold text-white">قفل کابینت‌های کناری هود</h3>
@@ -884,6 +935,7 @@ export function ShapeStudioWorkspace({
                             style={{ cursor: 'move' }}
                             onPointerDown={e => {
                               e.stopPropagation();
+                              store.setSelectedLayerId(null);
                               store.setSelectedSegIndex(i);
                               dragRef.current = { kind: 'BULGE', idx: i };
                             }}
@@ -904,6 +956,7 @@ export function ShapeStudioWorkspace({
                             style={{ cursor: 'grab' }}
                             onPointerDown={e => {
                               e.stopPropagation();
+                              store.setSelectedLayerId(null);
                               store.setSelectedVertexIndex(ni);
                               dragRef.current = { kind: 'NODE', idx: ni };
                             }}
@@ -939,7 +992,7 @@ export function ShapeStudioWorkspace({
             {/* Non-destructive Layers Stack */}
             <section className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <h3 className="font-bold text-white">پنل لایه‌ها (غیرتخریبی)</h3>
+                <h3 className="font-bold text-white">لایه‌ها</h3>
                 <span dir="ltr" className="rounded-[2px] bg-[#36383e] px-1.5 py-0.5 font-mono text-[9.5px] text-[#d4d6dc]">
                   {1 + doc.layers.length}
                 </span>
@@ -1075,11 +1128,7 @@ export function ShapeStudioWorkspace({
                   <span>{solved.status === 'OK' ? 'تأیید فنی' : solved.status === 'WARNING' ? 'هشدار' : 'خطا'}</span>
                 </span>
               </div>
-              {solved.issues.length === 0 ? (
-                <div className="rounded-[2px] border border-[#3c3e45] bg-[#1f2024] p-2 text-[10px] text-[#5bb872]">
-                  تداخلی در ابعاد، کشوها، موتور هود و حداقل شعاع خم وجود ندارد.
-                </div>
-              ) : (
+              {solved.issues.length > 0 && (
                 solved.issues.map((iss, idx) => (
                   <div
                     key={`${iss.code}-${idx}`}
@@ -1126,7 +1175,7 @@ export function ShapeStudioWorkspace({
             {/* DXF Export */}
             <section className="space-y-1.5 border-t border-[#3c3e45] pt-2.5">
               <div className="flex items-center justify-between">
-                <h3 className="font-bold text-white">خروجی DXF واقعی (Bulge)</h3>
+                <h3 className="font-bold text-white">خروجی</h3>
                 <button
                   type="button"
                   data-testid="shape-download-dxf-btn"
@@ -1137,9 +1186,7 @@ export function ShapeStudioWorkspace({
                   <span>دانلود DXF</span>
                 </button>
               </div>
-              <pre dir="ltr" className="max-h-24 overflow-x-auto rounded-[2px] border border-[#3c3e45] bg-[#18191c] p-1.5 font-mono text-[9.5px] text-[#9ca3af]">
-                {dxfSnippet}
-              </pre>
+
             </section>
           </div>
         </aside>

@@ -1,3 +1,4 @@
+import { reverseSalary } from './salary-reversal';
 import { postStaffPayment } from './hr-payment';
 import {
   BadRequestException,
@@ -2109,7 +2110,12 @@ export class HrSummaryService {
     });
   }
 
-  async paySalary(actor: HrSummaryActor, id: string, accountId?: string, reference?: string) {
+  async reverseSalaryPayment(actor: HrSummaryActor, id: string, voucherId: string, reason: string) {
+    if (!this.caps(actor).isAdmin) throw new ForbiddenException('برگشت حقوق فقط برای مدیر سیستم مجاز است.');
+    return this.prisma.$transaction(tx => reverseSalary(tx, id, voucherId, actor.userId, reason));
+  }
+
+  async paySalary(actor: HrSummaryActor, id: string, accountId?: string, reference?: string, expectedUpdatedAt?: string) {
     const caps = this.caps(actor);
     if (!(caps.canPayTreasuryPayroll || caps.isAdmin)) throw new ForbiddenException('مجوز پرداخت حقوق لازم است.');
     return this.prisma.$transaction(async tx => {
@@ -2123,15 +2129,25 @@ export class HrSummaryService {
       if (period?.status !== 'FINALIZED' || slip.status !== 'CONFIRMED') {
         throw new BadRequestException('ابتدا دوره را نهایی کنید.');
       }
+      if (slip.totalDeductions > slip.totalGrossSalary) {
+        throw new BadRequestException('کسورات بیشتر از ناخالص است. پیش از تسویه، مانده را بررسی کنید.');
+      }
       const advances = await tx.salaryAdvance.aggregate({
         where: { payrollSlipId: id, status: 'DEDUCTED' }, _sum: {amount:true}
       });
+      const lastReversal = await tx.voucher.findFirst({
+        where: { sourceType: 'PAYROLL_SALARY', sourceId: id, reversesVoucherId: { not: null } },
+        orderBy: [{ number: 'desc' }, { id: 'desc' }], select: { id: true },
+      });
+      if ((lastReversal || expectedUpdatedAt) && expectedUpdatedAt !== slip.updatedAt.toISOString()) {
+        throw new ConflictException('وضعیت فیش تغییر کرده است. پیش از پرداخت دوباره فیش را باز کنید.');
+      }
       const paidAt = new Date();
       const voucherId = await postStaffPayment(tx, {
         id, kind:'salary', accountId, userId:actor.userId, amount:slip.netPayable,
-        recovered:advances._sum.amount??0, date:paidAt, reference,
+        recovered:advances._sum.amount??0, date:paidAt, reference, afterReversalId:lastReversal?.id,
       });
-      const paid = await tx.payrollSlip.update({where:{id},data:{status:'PAID',paidAt,voucherId,paymentReference:reference}});
+      const paid = await tx.payrollSlip.update({where:{id},data:{status:'PAID',paidAt,voucherId,paymentReference:slip.netPayable === 0 ? null : reference}});
       if (!(await tx.payrollSlip.count({where:{periodId,status:{not:'PAID'}}}))) {
         await tx.payrollPeriod.update({where:{id:periodId},data:{status:'PAID'}});
       }

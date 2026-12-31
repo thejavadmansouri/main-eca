@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { SalesController, CampaignController } from './sales.controller';
+import { SalesAutomation } from './sales-automation';
 import { CrmController } from './crm.controller';
 import { CrmService } from './crm.service';
 import { VoiceCrmService } from './voice-crm.service';
@@ -11,8 +13,9 @@ import { SmsModule } from '../sms/sms.module';
 
 @Module({
   imports: [PrismaModule, CustomerClubModule, SmsModule],
-  controllers: [CrmController],
+  controllers: [CrmController, SalesController, CampaignController],
   providers: [
+    SalesAutomation,
     CrmService,
     VoiceCrmService,
     CrmPermissionGuard,

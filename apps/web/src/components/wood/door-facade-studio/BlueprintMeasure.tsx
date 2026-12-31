@@ -4,6 +4,7 @@ import * as React from 'react';
 
 type Point = { x: number; y: number };
 type Props = {
+  fitViewport?: boolean;
   children: React.ReactNode;
   width: number;
   height: number;
@@ -34,6 +35,7 @@ export function measure(a: Point, b: Point, cm: boolean) {
 }
 
 export function BlueprintMeasure({
+  fitViewport,
   children, width, height, step, cm, disabled, viewBox, scale, left, top,
 }: Props) {
   const [mode, setMode] = React.useState<'line' | 'rect' | null>(null);
@@ -104,7 +106,7 @@ export function BlueprintMeasure({
         </output>
       </>}
     </div>
-    <div className="relative">
+    <div className={fitViewport ? 'relative min-h-36 flex-1' : 'relative'}>
       {children}
       {mode && <svg viewBox={viewBox} aria-label="اندازه‌گیری موقت روی قطعه"
         className="absolute inset-0 h-full w-full touch-none cursor-crosshair border border-transparent"

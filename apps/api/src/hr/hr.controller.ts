@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Optional,
   Param,
   ParseIntPipe,
@@ -53,6 +54,7 @@ import {
   UpdateSalaryAdvanceStatusDto,
   UpdatePayrollSettingDto,
   UpdatePayrollSlipDto,
+  ReverseSalaryDto,
 } from './dto/hr.dto';
 import { HrService } from './hr.service';
 import { HrSummaryService } from './hr-summary.service';
@@ -461,6 +463,16 @@ export class HrController {
     return this.hrService.getPayrollSlipById(id);
   }
 
+  @Post('payroll-slips/:id/reverse-payment')
+  @HrPermission('payroll')
+  async reverseSalaryPayment(
+    @Param('id') id: string,
+    @Body() dto: ReverseSalaryDto,
+    @Req() req: HrRequest,
+  ) {
+    return this.hrSummary!.reverseSalaryPayment(this.summaryActor(req), id, dto.voucherId, dto.reason);
+  }
+
   @Patch('payroll-slips/:id')
   @HrPermission('payroll')
   async updatePayrollSlip(
@@ -469,7 +481,7 @@ export class HrController {
     @Req() req: HrRequest,
   ) {
     if (dto.status === 'PAID') {
-      return this.hrSummary!.paySalary(this.summaryActor(req), id, dto.treasuryAccountId, dto.paymentReference);
+      return this.hrSummary!.paySalary(this.summaryActor(req), id, dto.treasuryAccountId, dto.paymentReference, dto.expectedUpdatedAt);
     }
     return this.hrService.updatePayrollSlip(id, dto);
   }
@@ -482,8 +494,13 @@ export class HrController {
 
   @Get('payroll-periods/:id/paya-file')
   @HrPermission('payroll')
-  async getPayaPaymentFile(@Param('id') periodId: string) {
-    return this.hrService.generatePayaPaymentFile(periodId);
+  @Header('Cache-Control', 'private, no-store')
+  async getPayaPaymentFile(
+    @Param('id') periodId: string,
+    @Req() req: HrRequest,
+    @Query('repeatAfter') repeatAfter?: string,
+  ) {
+    return this.hrService.generatePayaPaymentFile(periodId, this.summaryActor(req).userId, repeatAfter);
   }
 
   // ───────────────────────── مدیریت مرخصی پرسنل ─────────────────────────

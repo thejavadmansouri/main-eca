@@ -1,5 +1,6 @@
 "use client";
 
+import { RoomCalibration } from "./RoomCalibration";
 import * as React from "react";
 import {
   type DefaultSectionJointKind,
@@ -110,6 +111,7 @@ export function WorkshopSettingsDrawer({
   onOpenChange,
   initialTab = "project",
 }: WorkshopSettingsDrawerProps): React.JSX.Element {
+  const [unitSettings,showUnits]=React.useState(false);
   const userRole = useAuthStore((s) => s.user?.role);
   const canCalibrate = userRole === "ADMIN" || userRole === "MANAGER";
 
@@ -382,6 +384,7 @@ export function WorkshopSettingsDrawer({
         data-testid="workshop-settings-drawer"
         className="max-h-[90vh] max-w-3xl overflow-auto border-[#3a3d45] bg-[#24262b] text-[#f3f4f6]"
       >
+        {unitSettings&&<div className="room-studio room-settings-root"><RoomCalibration draft={draft} close={()=>showUnits(false)}/></div>}
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-sm text-white">
             <Sliders className="size-4 text-[#2dd4bf]" />
@@ -470,6 +473,8 @@ export function WorkshopSettingsDrawer({
           </button>
         </div>
 
+        <div className="flex items-center gap-3 text-xs"><button type="button" data-testid="engineering-room-settings" className="border border-slate-500 rounded px-3 py-2" onClick={()=>showUnits(true)}>کالیبراسیون یونیت‌ها</button>
+        {draft.workshopStandards?.roomCalibration&&<span>در یونیت‌ها، مقادیر کالیبراسیون پروژه اولویت دارند.</span>}</div>
         {tab === "machines_limits" ? (
           <div className="dark rounded-lg bg-background p-3 text-foreground" data-testid="studio-machines-limits-tab">
             <WorkshopLimitsSettingsPanel

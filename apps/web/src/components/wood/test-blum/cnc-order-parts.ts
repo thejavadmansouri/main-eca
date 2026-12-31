@@ -245,7 +245,10 @@ export function convertOrderPartsToFreeformParts(
       heightMm: shape?.heightMm ?? resolvedHeight,
       diameterMm: shape?.diameterMm,
       vertices: shape?.vertices,
-      material: part.material || part.materialId || undefined,
+      material: part.material || part.materialProductName || part.materialId || undefined,
+      materialId: part.materialId,
+      materialProductId: part.materialProductId,
+      thicknessMm: positiveNumber(part.thickness) ?? undefined,
       allowRotation: part.allowRotation !== false,
       notes: [part.cncType, part.notes].filter(Boolean).join(" · ") || undefined,
     });

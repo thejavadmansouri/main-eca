@@ -7,6 +7,8 @@
 import type { MultiMaterialNestingResult, SheetResult } from './nesting-engine';
 import type { FreeformNestingResult, FreeformSheetResult, Point2D } from './freeform-nesting';
 
+import type { SheetOperation } from './sheet-operations';
+
 type Cad = typeof import('makerjs');
 
 export interface SheetDxfExportOptions {
@@ -428,9 +430,13 @@ export async function buildPerSheetDxfFiles(
 export async function buildFreeformSheetDxf(
   sheet: FreeformSheetResult,
   options: SheetDxfExportOptions = {},
+  review?: readonly SheetOperation[],
 ): Promise<GeneratedDxfFile> {
   const { default: cad } = await import('makerjs');
-  const opts = { ...DEFAULT_DXF_OPTS, ...options };
+  // A closed sheet frame can swallow every part on a hierarchical DXF import.
+  const opts = { ...DEFAULT_DXF_OPTS, ...options, ...(review ? {
+    includeSheetBorder: false, includeLabels: false, includeExclusionZones: true, origin: 'bottom_left' as const,
+  } : {}) };
   const layerBuckets = new Map<string, Record<string, unknown>>();
   const labels: DxfTextEntity[] = [];
   const counter = { val: 1 };
@@ -465,6 +471,21 @@ export async function buildFreeformSheetDxf(
         addRectToBucket(cad, exBucket, 'ex', 'EXCLUSION_ZONES', z.x, z.y, z.width, z.height, sheet.heightMm, opts.origin, counter);
       }
     }
+  }
+
+  for (const operation of review ?? []) {
+    if (operation.drill) {
+      const { center, diameter, face } = operation.drill;
+      const layer = 'OP_REVIEW_DRILL_' + (operation.through ? 'THROUGH_' : '') + face + '_' + String(operation.depth).replace('.', '_') + 'MM';
+      const circle = new cad.paths.Circle([center.x, mapY(center.y, sheet.heightMm, opts.origin)], diameter / 2);
+      Object.assign(circle, { layer });
+      ensureBucket(layer)[`drill-${counter.val++}`] = circle;
+      continue;
+    }
+    const kind = operation.external ? 'OUTLINE' : operation.through ? 'THROUGH' : 'POCKET';
+    const layer = `OP_REVIEW_${kind}_${String(operation.depth).replace('.', '_')}MM`;
+    addPolygonToBucket(cad, ensureBucket(layer), 'review', layer, operation.vertices,
+      0, sheet.heightMm, opts.origin, counter);
   }
 
   for (const part of sheet.parts) {
@@ -506,15 +527,35 @@ export async function buildFreeformSheetDxf(
 
   const rawDxf = cad.exporter.toDXF(
     { units: cad.unitType.Millimeter, models: models as never },
-    { units: cad.unitType.Millimeter },
+    { units: cad.unitType.Millimeter, ...(review ? {
+      usePOLYLINE: true, pointMatchingDistance: 0.00001, accuracy: 0.00001,
+    } : {}) },
   );
 
+  if (review) {
+    // Fail closed if the DXF writer split or joined a contour or left any loose segments.
+    const contours = rawDxf.replace(/\r/g,'').split('\n0\n');
+    const polylines = contours.filter(c => c.startsWith('POLYLINE\n'));
+    const drillCount = review.filter(op => op.drill).length;
+    const expectedCircles = sheet.parts.filter(p => p.kind === 'circle' && p.diameterMm).length + drillCount;
+    const expectedLoops = sheet.parts.filter(p => !(p.kind === 'circle' && p.diameterMm)).length
+      + review.length - drillCount + (opts.includeExclusionZones ? sheet.exclusionZones.length : 0)
+      + Number(opts.includeSheetBorder);
+    if (contours.filter(c => c.startsWith('CIRCLE\n')).length !== expectedCircles ||
+        polylines.length !== expectedLoops || polylines.some(c => !/\n70\n1(?:\n|$)/.test(c)) ||
+        contours.some(c => c.startsWith('LINE\n'))) {
+      throw new Error('Open or ambiguous review contour');
+    }
+  }
+
   const content = injectDxfLabelsAndHeader(rawDxf, labels, [
+    ...(review ? ['REVIEW ONLY - NOT MACHINE CODE', `SHEET MM ${sheet.widthMm} x ${sheet.heightMm}`] : []),
+    ...(review?.some(op => op.drill?.face === 'BACK') ? ['BACK BORES SHOWN FROM FRONT - NO FLIP APPLIED'] : []),
     `KARDO FREEFORM CNC NESTING | Sheet ${sheet.sheetNumber} | Efficiency: ${sheet.efficiency}%`,
   ]);
 
   return {
-    filename: `kardo-freeform-sheet-${sheet.sheetNumber}.dxf`,
+    filename: `${review ? "artcam-review-" : ""}kardo-freeform-sheet-${sheet.sheetNumber}.dxf`,
     content,
     sheetNumber: sheet.sheetNumber,
     materialName: 'نستینگ CNC',

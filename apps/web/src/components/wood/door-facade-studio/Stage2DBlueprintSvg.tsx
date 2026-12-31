@@ -62,6 +62,9 @@ export interface Stage2DBlueprintSvgProps {
   onSelectZone: (zoneId: string | null) => void;
   displayUnit: StudioDisplayUnit;
   className?: string;
+  fitViewport?: boolean;
+  /** The host already provides dimensions, edge settings and surface controls. */
+  compact?: boolean;
 }
 
 function fmtDim(mm: number, unit: StudioDisplayUnit, fixedTenths = false): string {
@@ -179,6 +182,11 @@ function getSvgPoint(
   viewH: number,
 ): { x: number; y: number } {
   if (!svg) return { x: 0, y: 0 };
+  // Account for letterboxing and the stage zoom transform during pointer edits.
+  const matrix = svg.getScreenCTM?.();
+  if (matrix) {
+    return new DOMPoint(clientX, clientY).matrixTransform(matrix.inverse());
+  }
   const rect = svg.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
   return {
@@ -248,6 +256,8 @@ export function Stage2DBlueprintSvg({
   onSelectZone,
   displayUnit,
   className,
+  fitViewport = false,
+  compact = false,
 }: Stage2DBlueprintSvgProps): React.JSX.Element {
   const storeRow = useStudioStore(s =>
     rowProp ? s.draft.rows.find(r => r.studioRowId === rowProp.studioRowId) : undefined,
@@ -361,9 +371,14 @@ export function Stage2DBlueprintSvg({
     [row, activeFaceId, resolvedCanvasFromEngine],
   );
 
+  const visualRow = React.useMemo(() => {
+    if (row?.kind !== 'COLUMN' || !targetBom?.faceId) return row;
+    const face = (row.spec as StudioColumnRowSpec).faceOverrides?.[targetBom.faceId];
+    return { ...row, options: { ...row.options, ...face?.panelOptions, ...rawCanvas?.options } };
+  }, [row, targetBom, rawCanvas]);
   const doorVisuals = React.useMemo(
-    () => resolveEffectiveDoorVisuals(row, projectDefaults),
-    [row, projectDefaults],
+    () => resolveEffectiveDoorVisuals(visualRow, projectDefaults),
+    [visualRow, projectDefaults],
   );
 
   const finishedDims = React.useMemo(() => {
@@ -564,12 +579,13 @@ export function Stage2DBlueprintSvg({
     a => a.jointKind === 'HINGE_CUP',
   );
   const spFlat = row.kind === 'FLAT_PANEL' ? (row.spec as StudioFlatPanelSpec) : null;
-  const optHingeSide = row.options?.['hardware.hingeSide']?.state === 'VALUE'
-    ? String(row.options['hardware.hingeSide'].value)
+  const options = visualRow?.options;
+  const optHingeSide = options?.['hardware.hingeSide']?.state === 'VALUE'
+    ? String(options['hardware.hingeSide'].value)
     : undefined;
   const hingeSide = spFlat?.hingeSide ?? optHingeSide;
-  const optHingeCount = row.options?.['hardware.hingeCount']?.state === 'VALUE'
-    ? Number(row.options['hardware.hingeCount'].value)
+  const optHingeCount = options?.['hardware.hingeCount']?.state === 'VALUE'
+    ? Number(options['hardware.hingeCount'].value)
     : undefined;
   const hingeCount = spFlat?.hingeCount ?? optHingeCount ?? (hingeAnchors.length || 2);
   const hasHinges =
@@ -1022,7 +1038,8 @@ export function Stage2DBlueprintSvg({
   };
 
   return (
-    <div data-testid="stage2d-blueprint" className={cn('relative space-y-2', className)}>
+    <div data-testid="stage2d-blueprint" className={cn('relative space-y-2', fitViewport && 'flex h-full flex-col', className)}>
+      {!compact && <>
       {/* Top readout strip */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#c4c9d4]" dir="rtl">
         <div className="flex flex-wrap items-center gap-3">
@@ -1054,7 +1071,7 @@ export function Stage2DBlueprintSvg({
               );
             })()}
           {(() => {
-            const miterVis = resolveRowOrFaceMiterVisuals(row, activeFaceId, projectDefaults);
+            const miterVis = resolveRowOrFaceMiterVisuals(visualRow ?? row, activeFaceId, projectDefaults);
             if (!miterVis.enabled) return null;
             return (
               <span
@@ -1066,7 +1083,7 @@ export function Stage2DBlueprintSvg({
             );
           })()}
           {(() => {
-            const dbl = resolveRowDoublingVisuals(row, projectDefaults);
+            const dbl = resolveRowDoublingVisuals(visualRow ?? row, projectDefaults);
             if (dbl.mode === 'NONE') return null;
             const sum = formatDoublingSummary(
               row.options?.['edge.doubling']?.state === 'VALUE'
@@ -1182,8 +1199,10 @@ export function Stage2DBlueprintSvg({
         })}
       </div>
 
-      <div className="relative">
+      </>}
+      <div className={cn('relative', fitViewport && 'flex min-h-0 flex-1 flex-col', compact && '[&>div:last-child]:min-h-0 max-md:[&>div:first-child]:hidden')}>
         <BlueprintMeasure
+          fitViewport={fitViewport}
           key={[row.studioRowId, activeFaceId, targetBom?.partId, finPxW, finPxH, scale].join(':')}
           width={finishedDims.widthMm} height={finishedDims.heightMm}
           viewBox={`0 0 ${viewW} ${viewH}`} scale={scale} left={finX} top={finY}
@@ -1195,7 +1214,7 @@ export function Stage2DBlueprintSvg({
           onPointerMove={handleSvgPointerMove}
           onPointerUp={handleSvgPointerUp}
           onPointerLeave={handleSvgPointerUp}
-          className="w-full touch-none rounded border border-[#3a3d45] bg-[#1c1e22]"
+          className={cn('w-full touch-none rounded border border-[#3a3d45] bg-[#1c1e22]', fitViewport && 'absolute inset-0 h-full')}
           role="img"
           aria-label="2D CAD Blueprint"
         >
@@ -1273,7 +1292,7 @@ export function Stage2DBlueprintSvg({
 
           {/* Miter Bevel 45° Edge Graphics */}
           {(() => {
-            const miterVis = resolveRowOrFaceMiterVisuals(row, activeFaceId, projectDefaults);
+            const miterVis = resolveRowOrFaceMiterVisuals(visualRow ?? row, activeFaceId, projectDefaults);
             if (!miterVis.enabled) return null;
             const bev = Math.max(7, Math.min(14, finPxW * 0.08, finPxH * 0.08));
             return (
@@ -1376,7 +1395,7 @@ export function Stage2DBlueprintSvg({
 
           {/* Doubling / Tripling Underside Overlay Graphics */}
           {(() => {
-            const dbl = resolveRowDoublingVisuals(row, projectDefaults);
+            const dbl = resolveRowDoublingVisuals(visualRow ?? row, projectDefaults);
             if (dbl.mode === 'NONE') return null;
             if (dbl.mode === 'FULL_LAMINATION') {
               const isTriple = dbl.maxTotalLayersCount >= 3;
@@ -1986,11 +2005,11 @@ export function Stage2DBlueprintSvg({
           {/* Bottom Finished Width Ruler (Clickable for Inline Edit) */}
           <g
             data-testid="blueprint-edit-width"
-            onClick={() => {
+            onClick={compact ? undefined : () => {
               setEditingField('width');
               setEditDraftValue(toInputValue(finishedDims.widthMm, displayUnit));
             }}
-            className="cursor-pointer"
+            className={compact ? undefined : 'cursor-pointer'}
           >
             <line x1={finX} y1={finY + finPxH + 22} x2={finX + finPxW} y2={finY + finPxH + 22} stroke="#e5e7eb" strokeWidth={1.3} />
             <line x1={finX} y1={finY + finPxH + 17} x2={finX} y2={finY + finPxH + 27} stroke="#e5e7eb" strokeWidth={1.3} />
@@ -2019,11 +2038,11 @@ export function Stage2DBlueprintSvg({
           {/* Left Finished Height Ruler (Clickable for Inline Edit) */}
           <g
             data-testid="blueprint-edit-height"
-            onClick={() => {
+            onClick={compact ? undefined : () => {
               setEditingField('height');
               setEditDraftValue(toInputValue(finishedDims.heightMm, displayUnit));
             }}
-            className="cursor-pointer"
+            className={compact ? undefined : 'cursor-pointer'}
           >
             <line x1={finX - 24} y1={finY} x2={finX - 24} y2={finY + finPxH} stroke="#e5e7eb" strokeWidth={1.3} />
             <line x1={finX - 29} y1={finY} x2={finX - 19} y2={finY} stroke="#e5e7eb" strokeWidth={1.3} />
@@ -2160,7 +2179,7 @@ export function Stage2DBlueprintSvg({
       </div>
 
       {/* Surface Objects Palette & Coordinate Inspector */}
-      {(row.kind === 'FLAT_PANEL' ||
+      {!compact && (row.kind === 'FLAT_PANEL' ||
         row.kind === 'COLUMN' ||
         row.kind === 'COMPOSITE_PROJECT' ||
         row.kind === 'PARAMETRIC_ASSEMBLY') && (

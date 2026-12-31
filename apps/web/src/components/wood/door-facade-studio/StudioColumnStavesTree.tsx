@@ -32,6 +32,7 @@ export interface StudioColumnStavesTreeProps {
   row: StudioRow;
   compiledRow?: CompiledStudioRow;
   displayUnit: StudioDisplayUnit;
+  onEditStave?: () => void;
   onOpenColumnTemplateDialog?: (row: StudioRow) => void;
 }
 
@@ -93,11 +94,14 @@ export function StudioColumnStavesTree({
   row,
   compiledRow,
   displayUnit,
+  onEditStave,
   onOpenColumnTemplateDialog,
 }: StudioColumnStavesTreeProps): React.JSX.Element | null {
   const activeStaveId = useStudioStore(s => s.activeStaveId);
   const activeFaceId = useStudioStore(s => s.activeFaceId);
-  const setActiveStave = useStudioStore(s => s.setActiveStave);
+  const activeRowId = useStudioStore(s => s.activeRowId);
+  const focus = useStudioStore(s => s.focusPartForEditing);
+  const setActiveStave = (faceId: string) => focus({ rowId: row.studioRowId, faceId });
   const openInspectorForStave = useStudioStore(s => s.openInspectorForStave);
   const updateColumnStave = useStudioStore(s => s.updateColumnStave);
   const setColumnStaveCount = useStudioStore(s => s.setColumnStaveCount);
@@ -148,7 +152,7 @@ export function StudioColumnStavesTree({
     return null;
   }
 
-  const effectiveActiveId = activeStaveId ?? activeFaceId ?? staves[0]?.id ?? null;
+  const effectiveActiveId = activeRowId === row.studioRowId ? activeStaveId ?? activeFaceId ?? staves[0]?.id ?? null : null;
 
   const bomByStaveId = new Map<string, CanonicalBomItem>();
   if (compiledRow) {
@@ -693,11 +697,18 @@ export function StudioColumnStavesTree({
                     <button
                       type="button"
                       data-testid={`stave-inspect-btn-${stave.id}`}
-                      onClick={() => openInspectorForStave(row.studioRowId, stave.id, 'face_canvas')}
+                      onClick={() => {
+                        if (onEditStave) {
+                          setActiveStave(stave.id);
+                          onEditStave();
+                        } else {
+                          openInspectorForStave(row.studioRowId, stave.id, 'face_canvas');
+                        }
+                      }}
                       className="inline-flex items-center gap-1 rounded border border-[#38bdf8]/45 bg-[#0284c7]/20 px-2 py-0.5 text-[10.5px] font-medium text-[#7dd3fc] hover:bg-[#0284c7]/35"
                     >
                       <SlidersHorizontal className="h-3 w-3" />
-                      <span>تکمیل خصایص</span>
+                      <span>ویرایش لت</span>
                     </button>
                   </td>
                 </tr>

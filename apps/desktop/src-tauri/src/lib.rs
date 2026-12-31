@@ -238,6 +238,8 @@ fn open_main_window(app: &AppHandle, url: &str) -> tauri::Result<()> {
     let app_main_nav = app.clone();
 
     let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(parsed))
+        // Let WebView2 deliver dropped files to the web messenger.
+        .disable_drag_drop_handler()
         .title("کاردو — مدیریت، انبار و کارگاه")
         .inner_size(1280.0, 800.0)
         .min_inner_size(1024.0, 700.0)
@@ -262,6 +264,7 @@ fn open_main_window(app: &AppHandle, url: &str) -> tauri::Result<()> {
             let app = app_owned.clone();
             let app_popup_nav = app_owned.clone();
             let mut builder = WebviewWindowBuilder::new(&app, label, WebviewUrl::External(url))
+                .disable_drag_drop_handler()
                 .title("Warehouse OS")
                 .inner_size(1100.0, 800.0)
                 .min_inner_size(640.0, 480.0)

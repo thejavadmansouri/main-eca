@@ -104,6 +104,49 @@ describe('NotificationsService', () => {
     return { prisma, service: new NotificationsService(prisma as any) };
   };
 
+  describe('editMessage', () => {
+    const message = { id: 'm1', senderId: 'me', channelId: 'general', content: 'old', editedAt: null };
+
+    it.each(['ADMIN', 'MANAGER'])('allows %s to edit only the content of their own sent message', async (role) => {
+      const { prisma, service } = makeService();
+      prisma.internalMessage.findUnique.mockResolvedValue(message);
+      prisma.internalMessage.updateMany.mockResolvedValue({ count: 1 });
+      const edited = await service.editMessage('me', 'm1', '  new  ', { role });
+      expect(edited).toEqual({ id: 'm1', content: 'new', editedAt: expect.any(Date) });
+      expect(prisma.internalMessage.updateMany).toHaveBeenCalledWith({
+        where: { id: 'm1', senderId: 'me', editedAt: null },
+        data: { content: 'new', editedAt: edited.editedAt },
+      });
+      expect(prisma.auditLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ userId: 'me', entityId: 'm1', action: 'CHAT_MESSAGE_EDITED' }),
+      });
+    });
+
+    it('rejects staff, another sender, non-members and empty text-only edits', async () => {
+      const { prisma, service } = makeService();
+      const actor = { role: 'ADMIN' };
+      prisma.internalMessage.findUnique.mockResolvedValue(message);
+      await expect(service.editMessage('me', 'm1', 'new', { role: 'STAFF' })).rejects.toThrow(ForbiddenException);
+      await expect(service.editMessage('other', 'm1', 'new', actor)).rejects.toThrow(ForbiddenException);
+      await expect(service.editMessage('me', 'm1', '  ', actor)).rejects.toThrow(BadRequestException);
+      prisma.internalMessage.findUnique.mockResolvedValue({ ...message, channelId: 'group:g1' });
+      prisma.chatGroupMember.findUnique.mockResolvedValue(null);
+      await expect(service.editMessage('me', 'm1', 'new', actor)).rejects.toThrow(ForbiddenException);
+      expect(prisma.internalMessage.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('allows clearing a DM caption, skips unchanged edits and detects competing writes', async () => {
+      const { prisma, service } = makeService();
+      const actor = { role: 'MANAGER' };
+      prisma.internalMessage.findUnique.mockResolvedValue({ ...message, recipientId: 'peer', attachments: [{ type: 'file' }] });
+      await service.editMessage('me', 'm1', 'old', actor);
+      expect(prisma.internalMessage.updateMany).not.toHaveBeenCalled();
+      prisma.internalMessage.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+      expect((await service.editMessage('me', 'm1', ' ', actor)).content).toBe('');
+      await expect(service.editMessage('me', 'm1', 'new', actor)).rejects.toThrow(ConflictException);
+    });
+  });
+
   describe('sendNotification', () => {
     it('ارسال همگانی برای همهٔ پرسنل فعال یک ردیف می‌سازد', async () => {
       const { prisma, service } = makeService();

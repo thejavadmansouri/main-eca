@@ -1,6 +1,7 @@
 "use client";
 
 import { MoneyInput } from "@/components/money-input";
+import { phoneKey } from "./sales/metrics";
 import { ErrorState } from "@/components/states";
 import * as React from "react";
 import { useRouter } from "next/navigation";
@@ -1033,6 +1034,7 @@ export default function CrmPage() {
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <a href="/admin/crm/sales" className="rounded-lg bg-primary px-3 py-2 text-xs font-bold text-primary-foreground">میز فروش و وظایف</a>
             <button
               type="button"
               onClick={() => {
@@ -2500,6 +2502,9 @@ export default function CrmPage() {
                 placeholder="0912..."
                 className="w-full bg-muted/40 border border-border/80 rounded-xl px-3 py-2 text-foreground font-mono focus:outline-none focus:border-primary"
               />
+              {phoneKey(leadForm.contactPhone).length >= 7 && leads.some(l => !l.archivedAt && phoneKey(l.contactPhone) === phoneKey(leadForm.contactPhone)) && (
+                <p role="status" className="mt-1 text-xs text-amber-700 dark:text-amber-300">این شماره در فرصت‌های فعلی وجود دارد. پیش از ثبت، تکراری نبودن پروژه را بررسی کنید.</p>
+              )}
             </div>
             <div>
               <label className="text-foreground block mb-1 font-bold">عنوان پروژه یا سفارش:</label>

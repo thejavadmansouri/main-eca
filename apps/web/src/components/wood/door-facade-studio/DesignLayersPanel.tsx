@@ -152,10 +152,7 @@ export function DesignLayersPanel(): React.JSX.Element {
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#3a3d45] pb-2">
         <div className="flex items-center gap-1.5">
           <Layers className="size-4 text-[#2dd4bf]" />
-          <span className="font-semibold text-white">مدیریت لایه‌های طراحی</span>
-          <span className="text-[10.5px] text-[#9ca3af]">
-            (مخفی‌سازی لایه فقط نمای ۲D/۳D را پنهان می‌کند و BOM/برش‌لیست دست‌نخورده می‌ماند)
-          </span>
+          <span className="text-[11px] text-slate-300">پنهان‌کردن لایه، قطعات را از لیست برش حذف نمی‌کند.</span>
         </div>
 
         <form onSubmit={handleAddLayer} className="flex items-center gap-1.5">

@@ -1,5 +1,7 @@
 'use client';
 
+import { studioPlanToWizardNestingParts } from './studio-wizard-adapter';
+import { unitDims } from './room-model';
 import * as React from 'react';
 import {
   AlertOctagon,
@@ -9,6 +11,7 @@ import {
   Printer,
   ShoppingCart,
 } from 'lucide-react';
+import { boardPanelRole, boardPanelRoles } from '@warehouse-os/wood-engine';
 import type {
   CanonicalOrderPlan,
   StudioColumnRowSpec,
@@ -42,6 +45,7 @@ export interface OrderSummaryRow {
   kindLabelFa: string;
   finishedDimsStr: string;
   cutDimsStr: string;
+  sheetPieces?: number;
   quantity: number;
   areaM2: number;
   coatingFa: string;
@@ -78,6 +82,8 @@ const MATERIAL_FA: Record<string, string> = {
 
 function getRowKindLabelFa(row: StudioRow): string {
   if (row.kind === 'FLAT_PANEL') {
+    const role = boardPanelRole(row.spec);
+    if (role) return boardPanelRoles[role].labelFa;
     const cat = (row.spec as StudioFlatPanelSpec)?.productCategory;
     if (cat === 'DRAWER') return 'جلوکشو';
     if (cat === 'PANEL') return 'صفحه / پنل';
@@ -141,13 +147,22 @@ export function buildOrderSummaryRows(
   compiledPlan: CanonicalOrderPlan,
   displayUnit: StudioDisplayUnit,
 ): OrderSummaryRow[] {
+  const sheets = new Map<string, number>();
+  if (draft.roomPlan) {
+    for (const part of studioPlanToWizardNestingParts(compiledPlan).nestableRawParts) {
+      sheets.set(part.studioRowId, (sheets.get(part.studioRowId) ?? 0) + part.quantity);
+    }
+  }
   const compiledById = new Map(compiledPlan.rows.map(r => [r.studioRowId, r]));
 
   return draft.rows.map((row, idx) => {
     const compiled = compiledById.get(row.studioRowId);
     const tree = resolveRowOptionTree(row, draft);
     const firstCut = compiled?.bomItems?.[0]?.cutDims;
-    const cutDimsStr = firstCut
+    const placed = draft.roomPlan?.placements.some(p => p.rowId === row.studioRowId);
+    const dims = placed && row.spec.overallDimsMm ? unitDims(row) : undefined;
+    const sheetPieces = sheets.get(row.studioRowId) ?? 0;
+    const cutDimsStr = draft.roomPlan ? String(sheetPieces) : firstCut
       ? `${formatMmForUnit(firstCut.widthMm, displayUnit)}×${formatMmForUnit(firstCut.heightMm, displayUnit)}`
       : '—';
 
@@ -237,7 +252,10 @@ export function buildOrderSummaryRows(
       rowId: row.studioRowId,
       label: row.label ?? `ردیف ${idx + 1}`,
       kindLabelFa: getRowKindLabelFa(row),
-      finishedDimsStr: getRowFinishedDimsStr(row, displayUnit),
+      finishedDimsStr: dims
+        ? [dims.width, dims.height, dims.depth].map(n => formatMmForUnit(n, displayUnit)).join('×')
+        : getRowFinishedDimsStr(row, displayUnit),
+      ...(draft.roomPlan ? { sheetPieces } : {}),
       cutDimsStr,
       quantity: row.quantity ?? 1,
       areaM2,
@@ -269,7 +287,7 @@ export function printStudioOrderSummary(params: {
   if (typeof window === 'undefined') return;
   const { projectTitle, customerName, orderCode, draft, compiledPlan, displayUnit } = params;
   const rows = buildOrderSummaryRows(draft, compiledPlan, displayUnit);
-  const totalPieces = rows.reduce((s, r) => s + r.quantity, 0);
+  const totalPieces = rows.reduce((s, r) => s + (r.sheetPieces ?? r.quantity), 0);
   const totalArea = Math.round((rows.reduce((s, r) => s + r.areaM2, 0) + Number.EPSILON) * 100) / 100;
   const dateStr = new Date().toLocaleDateString('fa-IR');
   const dfmText =
@@ -284,7 +302,7 @@ export function printStudioOrderSummary(params: {
       r => `
       <tr>
         <td style="text-align:center">${r.index}</td>
-        <td><strong>${escapeHtml(r.label)}</strong><div class="sub">${escapeHtml(r.kindLabelFa)}</div></td>
+        <td><strong>${escapeHtml(r.label)}</strong>${r.label.trim() === r.kindLabelFa ? '' : `<div class="sub">${escapeHtml(r.kindLabelFa)}</div>`}</td>
         <td dir="ltr" class="mono">${escapeHtml(r.finishedDimsStr)}</td>
         <td dir="ltr" class="mono">${escapeHtml(r.cutDimsStr)}</td>
         <td style="text-align:center" class="mono"><strong>${r.quantity}</strong></td>
@@ -344,7 +362,7 @@ export function printStudioOrderSummary(params: {
         <th style="width:28px">#</th>
         <th>عنوان / نوع</th>
         <th>ابعاد نهایی (${displayUnit})</th>
-        <th>ابعاد برش (${displayUnit})</th>
+        <th>${draft.roomPlan ? 'قطعات ورقی' : 'ابعاد برش (' + displayUnit + ')'}</th>
         <th style="width:42px">تعداد</th>
         <th style="width:52px">متر مربع</th>
         <th>پوشش</th>
@@ -358,7 +376,7 @@ export function printStudioOrderSummary(params: {
   </table>
   <div class="totals">
     <span>تعداد ردیف‌ها: ${rows.length}</span>
-    <span>جمع کل قطعات: ${totalPieces}</span>
+    <span>${draft.roomPlan ? 'قطعات ورقی' : 'جمع کل قطعات'}: ${totalPieces}</span>
     <span>متراژ کل: <span dir="ltr">${totalArea.toFixed(2)} m²</span></span>
   </div>
   <div class="sigs">
@@ -416,7 +434,7 @@ export function StudioOrderSummaryTable({
     () => buildOrderSummaryRows(draft, compiledPlan, displayUnit),
     [draft, compiledPlan, displayUnit],
   );
-  const totalPieces = React.useMemo(() => rows.reduce((s, r) => s + r.quantity, 0), [rows]);
+  const totalPieces = React.useMemo(() => rows.reduce((s, r) => s + (r.sheetPieces ?? r.quantity), 0), [rows]);
   const totalAreaM2 = React.useMemo(
     () => Math.round((rows.reduce((s, r) => s + r.areaM2, 0) + Number.EPSILON) * 100) / 100,
     [rows],
@@ -451,7 +469,7 @@ export function StudioOrderSummaryTable({
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.08] pb-2 dark:border-white/[0.1]">
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="font-bold text-sm">خلاصه سفارش</span>
-          {projectTitle && (
+          {projectTitle && !compact && (
             <Badge variant="outline" className="text-[11px] font-semibold">
               {projectTitle}
             </Badge>
@@ -460,7 +478,7 @@ export function StudioOrderSummaryTable({
             <span className="text-[11px] text-muted-foreground">مشتری: {customerName}</span>
           )}
           <span className="text-[11px] text-muted-foreground">
-            {rows.length} ردیف · {totalPieces} قطعه ·{' '}
+            {rows.length} ردیف · {totalPieces} {draft.roomPlan ? 'قطعهٔ ورقی' : 'قطعه'} ·{' '}
             <strong dir="ltr" className="font-mono text-foreground">
               {totalAreaM2.toFixed(2)} m²
             </strong>
@@ -509,7 +527,7 @@ export function StudioOrderSummaryTable({
                 نهایی ({displayUnit})
               </th>
               <th className="border border-black/[0.08] px-2 py-1.5 text-center dark:border-white/[0.1]">
-                برش ({displayUnit})
+                {draft.roomPlan ? 'قطعات ورقی' : 'برش (' + displayUnit + ')'}
               </th>
               <th className="border border-black/[0.08] px-2 py-1.5 text-center dark:border-white/[0.1]">تعداد</th>
               <th className="border border-black/[0.08] px-2 py-1.5 text-center dark:border-white/[0.1]">m²</th>
@@ -531,14 +549,15 @@ export function StudioOrderSummaryTable({
               rows.map(r => (
                 <tr
                   key={r.rowId}
-                  className="hover:bg-[#f9f9fb] dark:hover:bg-[#24262b]"
+                  className="hover:bg-[#f9f9fb] dark:text-slate-100 dark:hover:bg-[#24262b]"
                 >
                   <td className="border border-black/[0.08] px-2 py-1 text-center font-mono dark:border-white/[0.1]">
                     {r.index}
                   </td>
                   <td className="border border-black/[0.08] px-2 py-1 dark:border-white/[0.1]">
                     <div className="font-semibold">{r.label}</div>
-                    <div className="text-[10px] text-muted-foreground">{r.kindLabelFa}</div>
+                    {r.label.trim() !== r.kindLabelFa &&
+                      <div className="text-[10px] text-muted-foreground">{r.kindLabelFa}</div>}
                   </td>
                   <td
                     dir="ltr"

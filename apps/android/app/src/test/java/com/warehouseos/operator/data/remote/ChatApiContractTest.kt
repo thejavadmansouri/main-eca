@@ -49,6 +49,17 @@ class ChatApiContractTest {
     }
 
     @Test
+    fun `edit only sends content and parses the returned edit time`() = runTest {
+        server.enqueue(MockResponse().setBody("""{"id":"m1","content":"new","editedAt":"2026-12-30T12:00:00Z"}"""))
+        val result = api.editChatMessage("m1", mapOf("content" to "new"))
+        val req = server.takeRequest()
+        assertEquals("PATCH", req.method)
+        assertEquals("/notifications/messages/m1", req.path)
+        assertEquals("""{"content":"new"}""", req.body.readUtf8())
+        assertEquals("2026-12-30T12:00:00Z", result.editedAt)
+    }
+
+    @Test
     fun `chatUnreadSummary deserializes muted channels, project groups and direct counts`() = runTest {
         server.enqueue(
             MockResponse().setBody(

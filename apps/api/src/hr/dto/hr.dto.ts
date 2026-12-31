@@ -1,6 +1,8 @@
 import {
   ArrayMinSize,
   IsArray,
+  IsDateString,
+  IsUUID,
   IsBoolean,
   IsIn,
   IsNumber,
@@ -658,7 +660,21 @@ export class CalculateSlipDto {
   otherDeductions?: number;
 }
 
+export class ReverseSalaryDto {
+  @IsUUID()
+  voucherId!: string;
+
+  @IsString()
+  @MinLength(5)
+  @MaxLength(500)
+  reason!: string;
+}
+
 export class UpdatePayrollSlipDto {
+  @IsOptional()
+  @IsDateString()
+  expectedUpdatedAt?: string;
+
   @IsOptional()
   @IsString()
   treasuryAccountId?: string;

@@ -282,6 +282,7 @@ export const KEYS_BY_EVENT: Record<string, string[][]> = {
     "chat-unread-summary",
     "chat-pins",
     "chat-bookmarks",
+    "chat-server-search",
     "sidebar-notifications",
   ),
   "appointment.changed": k(

@@ -3201,6 +3201,8 @@ export type VoucherSourceType =
   | "PROJECT_PAYMENT"
   | "PROJECT_CONTRACT"
   | "MANUAL"
+  | "PAYROLL_SALARY"
+  | "PAYROLL_ADVANCE"
   | "EMPLOYEE_RECEIPT";
 
 export interface ManualVoucherLineInput {
@@ -4035,6 +4037,7 @@ export interface PayrollSlipRow {
   status: string;
   paidAt?: string | null;
   paymentReference?: string | null;
+  voucherId?: string | null;
   updatedAt?: string;
   createdAt: string;
 }

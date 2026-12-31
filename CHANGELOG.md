@@ -2,6 +2,125 @@
 
 ## Unreleased
 
+- Edit individual plan walls, split or merge straight runs and move cabinets across walls. Keep wall-relative openings, fitted forms, utilities and installation datums together. Pick a visible wall in 3D or Shift-click to move the selected object. Drag islands along both plan axes.
+
+- Generate open carcass profiles from a closed STL or four front depths. Preview tilted fitting axes, axial depth, clearance and entry/end geometry. Export support remains subject to the workshop operation list.
+
+- Fit room units into closed elevation profiles and through openings with a saved clearance. Wall-relative 3D service segments use swept clearances and slab-clipped backing profiles in the production plan.
+
+- Room Studio exposes quick door and column entry, common workshop settings, wall service clearances and backing cutouts, editable coffee bar bays, per-part production steps and project estimates.
+
+- Studio room cabinets support project calibration of measured stock, edge deductions, saw and CNC clearances, hinges, drawer slides and assembly gaps. Rebuilds are undoable. DXF and machining reports use raw stock coordinates when banding is deducted.
+
+- Room design supports fractional wall and unit entry, edge snapping, linked row resizing, drawer clearances and edge-relative fittings. Cabinet offsets follow rebuilt panels. The parts package now compares the installed model with the cut list and includes drilling and stock CSV files alongside DXF drawings.
+
+- Studio adds fronts with orthogonal double curvature and STL export. Unconfirmed press stock blocks cutting. Folding pairs and parallel lift arms share the 3D motion timeline with sampled interference checks. These checks use bounding volumes and do not certify real hardware clearances.
+
+- Studio supports cylindrical single-layer fronts, separate installed and developed dimensions, a forming sheet, and motion previews. A searchable hardware catalog links selected templates to manufacturer documentation. Forming allowances, runner mounting and tool setup require shop verification.
+
+- Studio adds mirrored L and diagonal cabinets, individual arched, elliptical, inverse and rounded door profiles, and part-level hardware hole patterns. Production geometry now includes profiled sheet parts and front/back drilling, with CSV, DXF and an operations manifest. Machine setup and hardware templates require workshop verification.
+
+- Kardo Studio connects room plans, elevations, 3D cabinet placement and sheet nesting. Openings and unit positions are stored in the optional roomPlan on a v2 draft. Designers can distribute drawers, shelves, solid and glazed fronts across bays, reuse a layout, place islands and set worktop corner radii. The order summary distinguishes assembly dimensions from the count of sheet parts. Room geometry does not create stock. Existing free drawing, shape tabs and manufacturing views remain available.
+
+- Studio adds Offset to the drawing board, advanced toolbar and context menu for supported flat faces. Press F, drag on the profile or enter a distance in millimetres. Save an editable guide, cut a pocket or opening, or enlarge an independent panel to the outside contour. Guides stay out of the cutting list and machining operations.
+
+- Studio now applies Delete to the selected pieces in the drawing, 3D view and parts list. A single undo restores a multi-piece deletion and its selection. Surviving shelves retain their IDs and heights when the unit is rebuilt. Locked pieces and supporting shelves with dependent units block deletion with a reason.
+
+- Studio now puts Add drawer in both the drawing board header and the advanced project toolbar. The command previews a new drawer unit, a change to the current drawer count or an installation in an available opening. The inside view explains how to edit a cabinet that already has drawers.
+
+- Studio adds a combined 2D and 3D drawing view and a rotatable preview in eight board dialogs. The model shows shelf edits, assemblies, doors and nested drawer units before applying. Automatic framing follows visible parts and respects manual camera moves. Hinge cups, drawer slide bores and blind openings now cut into the displayed solid at their specified depths.
+
+- Studio lets you pin the left edge, centre or right edge while resizing a panel or shelf. Board connections offer six faces, a clickable placement preview and millimetre offsets. Select an opening to add a shelf, doors, a cabinet or drawers. Supported units follow their base and keep their own cut pieces. Selecting an existing shelf opens its dimensions and placement for editing.
+
+- Admins and managers can edit their own sent chat messages and captions on the web and Android. The messenger marks edits and keeps attachments, replies and read status. File selection accepts all extensions, up to five attachments per message and 10 MiB per file. Web and desktop users can also drop files into a conversation.
+
+- Studio now shows actions for the clicked piece or its selected group. Ctrl-click or choose a second part from the context menu to inspect shelf and side contact, clearance and insertion in millimetres. An assembly keeps two cut pieces. Positive insertion is a design preview and blocks manufacturing because it does not generate a groove.
+- Compatible flat panels can be previewed and merged into one connected cut piece. Quick-entry panels receive drawing positions when mounted, with a single undo step.
+
+- Studio previews the 3D piece under the pointer with a thin yellow outline. The selected piece keeps its blue outline.
+
+- Studio outlines the clicked 3D piece in blue while preserving its material. Click empty space or press Escape in the viewport to clear the outline.
+
+- Studio now lists saved server projects from draft summaries, fetches each model on demand, and renders glass infill transparently in the assembled view.
+
+- Streamlined the Persian Studio project screen, drawing palette, advanced workspace and cutting view. Selection no longer draws accidental rectangles. Returning from nesting restores the board zoom, pan, snapping preference and 2D or 3D mode. Empty projects now show one instruction in place of a manufacturing error.
+
+- Freeform CNC nesting separates stock by material and thickness. Studio checks every sheet against the project piece list and offers a review-only ArtCAM ZIP with closed contours, machining layers and a per-sheet manifest. Manufacturing issues linked to a row now reopen that row for editing.
+
+- Rectangular drawing board panels can snap to parallel edges and attach to six faces in 3D. Saved connections follow edits to the base panel. The preview highlights overlapping panel bounds and blocks conflicting connections. Missing references and collisions after edits appear in manufacturing checks.
+
+- The drawing board now lays out editable hinge cups on rectangular panels and cabinet doors and paired slide holes on drawer sides. Finished dimensions drive the bore centers, 3D markers and machining records. The ArtCAM review DXF keeps bores as circles and labels front and back layers separately, viewed from the front without flipping. Check drilling dimensions against the actual fittings and workshop settings.
+
+- Studio adds arched sheet parts, convex and concave bent panels, four-stave boxes, regular polygons and round-corner columns to the drawing board. The board and advanced Studio share cross-sections, face editing, project history and manufacturing rows. New four-stave boxes use the full finished width of each face. Pressing Enter and leaving a stave field no longer records a duplicate edit.
+
+- Studio now builds standalone base cabinets and mixed interiors on the board. Arrange up to four bays with doors, open shelves or drawer stacks, inspect the inside without removing fronts, and add a stemware rack below the coffee bar display shelf. Dividers, drawers and shelves rebuild from the current carcass dimensions. The island back follows the offset body under the worktop.
+
+- Studio's drawing board now assembles a shelf between two side panels, with generated or existing sides, additional shelves, an optional countertop and a front. Mounted groups stay together in 3D and retain independent machining and nesting rows. Missing parts and interference block manufacturing until repaired or detached.
+
+- Loose sketches can become shelves, left or right sides, countertops or door fronts on the Studio board. The 3D properties panel uses the same part type and dimensions as the drawing, with local contours and machining preserved for nesting.
+
+- Studio's drawing board now supports per-shape names, quantities, materials, finishes, grain and rectangular edge and hardware settings. Coffee bars and islands can be built from dimensions alongside loose panels, edited by part and face, viewed in 3D and sent to the shared nesting plan. New bodies use the selected stock thickness for the base, doors and plinth.
+
+- Column staves and polygon faces share the door grid and expanded fields. Hardware, PVC, finish and cutting allowances apply to the selected panel while the assembly path stays intact.
+
+- Studio quick entry now edits an individual column face or stave with the door design tools. Independent stave heights and face machining follow the selection through the cutting list and CNC plan.
+
+- Studio keeps canvas selection and visible pieces synchronized during undo and redo. The sketch and combination previews have their own history in the top bar.
+
+- Studio can draw circles, ellipses, semicircles and polygons on the board. The sketch tool suggests closed contours from drawn edges and lets users preview cuts before applying them.
+
+- Studio supports free rotation on the simple canvas and for the second shape during combination. Panel stock and machining coordinates stay local to the part.
+
+- Studio combines two flat panels with a live preview, exchanges closed shapes with the advanced editor and records the outer contour separately from the rectangular stock for DXF review.
+
+- Studio supports editable curved grooves, rectangular pockets, through cuts and raised pads on a panel. Shape tabs show their own tools and dimensions.
+
+- Studio opens new projects on a simple panel canvas with drag, resize, millimetre entry, clipboard commands, undo and redo. Advanced tools and editable samples remain available. Shape drags now record a single undo step.
+
+- Removed the floating design preview toolbar on desktop and mobile. Saved appearance preferences and read-only notifications remain active.
+
+- Studio — interactive Cafe Bar starter, searchable projects and samples, quick focus and project switching, on-demand nesting, and closed DXF contours for ArtCAM review.
+- CRM — allow a no-call task when the only calls happened before the lead entered its current stage.
+- HR — coordinated salary voucher reversals for administrators and local comparison of payroll exports with configurable bank response columns and statuses.
+
+- Payroll — separate salary and advance voucher sources, guard manual reversals, reconcile eligibility at finalization, settle zero-net slips and require confirmation for overlapping Paya exports and log each issued file.
+
+- CRM — sales tasks, stage history, pipelines, goals, reports, inquiry forms and optional coaching. No-call reminders check activity since entry into the current stage.
+
+- Studio — isolate template and sample projects, guard unsaved work, count physical blanks, show blocking DFM issues before nesting and export a part-local machining review report.
+
+- Studio S7 — Render on demand with preview finishes, lighting, shadows and downloadable PNG.
+
+- Studio S6 — Build and resize linear kitchen runs with base units, wall units, doors and shelves.
+
+- Studio S5 — Draw a custom arch in its own tab and place it on a resizable Cafe Bar.
+
+- Studio S4 — Persist profile dimensions and safely rebuild anchored fronts after resizing.
+
+- Studio S3 — Attach profiles to the front with explicit edge anchors and flush joints.
+
+- Studio S2 — Extrude closed relief profiles and single polygon pockets with a solid floor.
+
+- Studio S1 — start an empty counter with three dimensions. Open sample projects on demand.
+
+- Studio — fit the 2D blueprint to the available viewport and give the canvas more room in fresh default layouts.
+
+- Studio — panel paste uses the existing surface converter for curved profiles, with explicit through or blind depth and separate project part actions. New sessions start with an empty shape clipboard.
+
+- Studio — edit dimensions, material and inspector sections in compact right-click submenus.
+
+- Studio — top-bar fullscreen and part-specific settings from the context menu.
+
+- Studio — compact submenu headers with minimize, maximize, restore, close and individual workspace display preferences.
+
+- Studio — grouped View and Settings controls, per-workspace menu order and overflow, optional manufacturing defaults bar.
+
+- Studio — dockable panel groups, floating windows, panel recovery, Canvas Focus, user layouts and validated workspace import/export.
+
+- Studio groups project actions, workspace views and manufacturing defaults into three top bars. Project settings and the sample project are in File. Undo and redo follow the active editor.
+
+- Studio now has a collapsible labeled tool dock, cross-category model search, direct blank assembly creation and shortcuts to inspector sections.
+
 - Studio M2 adds blank parametric assemblies and nested furniture editing. Composite merges retain quantities and edge options. Rebuilds preserve manual joints, constraints and dimension overrides, and removed dependencies require review before production.
 
 - HR now supports attendance-based payroll defaults, period finalization, treasury-backed salary and advance payments, employee payslip printing and a five-sheet period workbook.

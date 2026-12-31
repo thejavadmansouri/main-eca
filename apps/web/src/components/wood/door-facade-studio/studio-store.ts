@@ -1,5 +1,7 @@
 import { create } from 'zustand';
+import { deletePieces } from './piece-delete';
 import {
+  boardPanelRole, boardPanelRoles,
   type AppliedTemplateSnapshot,
   type BackPanelConfig,
   type CanonicalOrderPlan,
@@ -50,6 +52,7 @@ import {
   studioCompositeProjectSpecSchema,
   type StudioCurveArchRowSpec,
   type StudioDraft,
+  type StudioRoomPlan,
   type StudioFlatPanelSpec,
   type StudioProjectDefaults,
   type StudioRow,
@@ -65,6 +68,7 @@ import {
   buildAppliedTemplateSnapshotForPlusChoob,
   buildFaceCanvasForPlusChoobModel,
 } from './catalog-model-canvas';
+import { calibrateRoom } from './calibrate-room';
 import { createKardoWorkshopStandards } from './studio-presets';
 import {
   countHiddenSceneItems,
@@ -188,10 +192,10 @@ export function resolveAnchorPartRefFromState(state: {
 
   return {
     rowId: row.studioRowId,
-    partKey: row.studioRowId,
+    partKey: row.kind === 'FLAT_PANEL' ? 'panel' : row.studioRowId,
     partId: row.studioRowId,
     faceId: null,
-    labelFa: row.label || row.studioRowId,
+    labelFa: row.label || (boardPanelRole(row.spec) ? boardPanelRoles[boardPanelRole(row.spec)!].labelFa : 'قطعه'),
     kind: 'STANDALONE_ROW',
   };
 }
@@ -203,6 +207,8 @@ export type StudioStage2DViewMode =
   | 'seam_plan'
   | 'cnc_section';
 export type StudioInspectorTabId =
+  | 'selected_part'
+  | 'composite_project'
   | 'volumes'
   | 'options'
   | 'face_canvas'
@@ -220,12 +226,21 @@ export type SelectiveCopyScope =
   | 'ALL_EXCEPT_DIMS'
   | 'ALL';
 
+const clearedPieces = {
+  activeFaceId:null, activeStaveId:null, activeSubItemId:null, activeEdgeCode:null,
+  activeZoneId:null, selectedParts:[], selectedPartPair:null, pairAnchorPart:null,
+  sceneIsolation:null, activeTool:'select' as const,
+};
+
 export interface StudioCommand {
+  beforePieces?: Pick<StudioStoreState, keyof typeof clearedPieces>;
   label: string;
   beforeDraft: StudioDraft;
   afterDraft: StudioDraft;
   beforeActiveRowId: string | null;
   afterActiveRowId: string | null;
+  beforeSelectedRowIds: string[];
+  afterSelectedRowIds: string[];
 }
 
 export type MixedSelectionState =
@@ -334,12 +349,17 @@ export interface StudioStoreState {
   upsertParametricPairJoint: (rowId: string, joint: PartJointRelation) => boolean;
   upsertParametricPairConstraint: (rowId: string, constraint: ParametricConstraint) => void;
 
+  calibrateRoom: (profile: import('@warehouse-os/wood-engine').RoomCalibration) => void;
+  editProduction:(p:import('@warehouse-os/wood-engine').StudioProduction)=>void;
+  editRoom: (plan: StudioRoomPlan, row?: StudioRow) => void;
   addRow: (row: StudioRow, index?: number) => void;
   updateRow: (studioRowId: string, updater: Partial<StudioRow> | ((row: StudioRow) => StudioRow)) => void;
   updateRowsBulk: (
     rowIds: string[],
     updater: Partial<StudioRow> | ((row: StudioRow) => StudioRow),
   ) => void;
+  replaceBoardPanels: (sources: StudioRow[], results: StudioRow[], mode?: 'mount') => boolean;
+  deleteSelection: (wholeRow?: boolean) => void;
   deleteRows: (rowIds: string[]) => void;
   reorderRows: (orderedRowIds: string[]) => void;
   duplicateRow: (sourceStudioRowId: string, newStudioRowId?: string) => string;
@@ -992,7 +1012,7 @@ export function resolveRowFaceCanvas(row: StudioRow, faceId?: string | null): Fa
   return null;
 }
 
-function writeRowFaceCanvas(row: StudioRow, canvas: FaceCanvas, faceId?: string): StudioRow {
+export function writeRowFaceCanvas(row: StudioRow, canvas: FaceCanvas, faceId?: string): StudioRow {
   const clonedCanvas = deepClone(canvas);
   if (row.kind === 'FLAT_PANEL') {
     return {
@@ -1794,6 +1814,13 @@ export function createStudioStore(
         ...nextDraftRaw,
         rows: [...nextDraftRaw.rows],
       };
+      // Deleting a row from any editor must remove the placement in the same undo step.
+      if(nextDraft.roomPlan){
+        const ids=new Set(nextDraft.rows.map(r=>r.studioRowId));
+        const placements=nextDraft.roomPlan.placements.filter(p=>ids.has(p.rowId));
+        if(placements.length!==nextDraft.roomPlan.placements.length)
+          nextDraft.roomPlan={...nextDraft.roomPlan,placements};
+      }
       const effectiveOrderId = nextDraft.orderId ?? orderId;
       const compiled = compileStudioDraftIncremental(
         nextDraft,
@@ -1821,6 +1848,15 @@ export function createStudioStore(
           afterDraft: nextDraft,
           beforeActiveRowId: prev.activeRowId,
           afterActiveRowId: resolvedActiveRowId,
+          beforeSelectedRowIds: [...prev.selectedRowIds],
+          ...(label === 'deleteSelection' ? {beforePieces: {
+            activeFaceId:prev.activeFaceId, activeStaveId:prev.activeStaveId, activeSubItemId:prev.activeSubItemId,
+            activeEdgeCode:prev.activeEdgeCode, activeZoneId:prev.activeZoneId, activeTool:prev.activeTool,
+            selectedParts:prev.selectedParts, selectedPartPair:prev.selectedPartPair, pairAnchorPart:prev.pairAnchorPart,
+            sceneIsolation:prev.sceneIsolation,
+          }} : {}),
+          afterSelectedRowIds: label === 'deleteSelection' ? [] : resolvedActiveRowId && (label === 'addRow' || label === 'combinePanels')
+            ? [resolvedActiveRowId] : resolvedSelectedIds,
         };
         nextUndoStack = [...prev.undoStack, cmd];
         if (nextUndoStack.length > MAX_UNDO_STEPS) {
@@ -1844,7 +1880,8 @@ export function createStudioStore(
       set({
         draft: nextDraft,
         activeRowId: resolvedActiveRowId,
-        selectedRowIds: resolvedSelectedIds,
+        selectedRowIds: label === 'deleteSelection' ? [] : resolvedSelectedIds,
+        ...(label === 'deleteSelection' ? clearedPieces : {}),
         compiledPlan: compiled.plan,
         recomputedRowIds: compiled.recomputedRowIds,
         reusedRowIds: compiled.reusedRowIds,
@@ -1974,13 +2011,13 @@ export function createStudioStore(
             : {}),
         })),
       setSelectedRows: rowIds => set({ selectedRowIds: Array.from(new Set(rowIds)) }),
-      setActiveSubItem: subItemId => set({ activeSubItemId: subItemId }),
+      setActiveSubItem: subItemId => set({ activeSubItemId: subItemId, activeFaceId:null, activeStaveId:null }),
       setActiveFace: faceId => {
         const addr = parseSubPartFaceAddress(faceId);
         set({
           activeFaceId: faceId,
           activeStaveId: faceId,
-          ...(addr.subItemId || addr.partId ? { activeSubItemId: addr.subItemId ?? addr.partId } : {}),
+          activeSubItemId: addr.subItemId ?? addr.partId,
         });
       },
       setActiveStave: staveId => set({ activeStaveId: staveId, activeFaceId: staveId }),
@@ -2018,7 +2055,14 @@ export function createStudioStore(
           activeRowId: target.rowId,
           selectedRowIds: [target.rowId],
           ...(target.faceId !== undefined
-            ? { activeFaceId: target.faceId, activeStaveId: target.faceId }
+            ? {
+                activeFaceId: target.faceId,
+                activeStaveId: target.faceId,
+                activeSubItemId: null,
+                ...(prev.activeRowId !== target.rowId || prev.activeFaceId !== target.faceId
+                  ? { activeZoneId: null, activeEdgeCode: null }
+                  : {}),
+              }
             : {}),
           ...(target.tab
             ? {
@@ -2182,6 +2226,27 @@ export function createStudioStore(
         })),
       setShowLiveCollisions: show => set({ showLiveCollisions: show }),
 
+      calibrateRoom: profile => {
+        const next=calibrateRoom(get().draft,profile);
+        commitDraft('calibrateRoom',next,true);
+      },
+      editProduction:production=>commitDraft('editProduction',{...get().draft,production},true),
+      editRoom: (roomPlan, row) => {
+        const prev = get().draft;
+        const rows = [...prev.rows];
+        if (row) {
+          const index = rows.findIndex(r=>r.studioRowId===row.studioRowId);
+          if (index < 0) rows.push({...row,rowOrder:rows.length});
+          else {
+            if (isPartOrLayerLocked(prev,row.studioRowId) || findLockedChildChange(prev,rows[index]!,row) ||
+                rows.some(r=>r.boardSupport?.rowId===row.studioRowId))
+              throw Error('یونیت قفل است یا قطعه‌ای به آن متصل است.');
+            rows[index]=row;
+          }
+        }
+        commitDraft('roomPlan',{...prev,roomPlan,rows},true,row?.studioRowId);
+      },
+
       addRow: (row, index) => {
         const prev = get().draft;
         const rows = [...prev.rows];
@@ -2292,6 +2357,45 @@ export function createStudioStore(
         commitDraft('updateRowsBulk', { ...prev, rows }, true);
       },
 
+      replaceBoardPanels: (sources, results, mode) => {
+        const prev = get().draft;
+        if (!sources.length || !results.length || sources.some(r =>
+          r.kind !== 'FLAT_PANEL' || !prev.rows.includes(r) || isPartOrLayerLocked(prev, r.studioRowId))) return false;
+        const replacements = new Map(results.map(r => [r.studioRowId, r]));
+        if (mode === 'mount' && (replacements.size !== results.length ||
+            sources.some(r => !replacements.has(r.studioRowId)) ||
+            prev.rows.some(r => replacements.has(r.studioRowId) && !sources.includes(r)))) return false;
+        const next = mode === 'mount'
+          ? [...prev.rows.map(r => replacements.get(r.studioRowId) ?? r),
+             ...results.filter(r => !sources.some(src => src.studioRowId === r.studioRowId))]
+          : prev.rows.flatMap(r => r === sources[0] ? results : sources.includes(r) ? [] : [r]);
+        const rows = next.map((r, rowOrder) => ({ ...r, rowOrder }));
+        if (new Set(rows.map(r => r.studioRowId)).size !== rows.length) return false;
+        const id = results[0]!.studioRowId;
+        commitDraft(mode === 'mount' ? 'boardMount' : 'combinePanels', { ...prev, rows }, true, id);
+        set({ selectedRowIds: [id], activeFaceId: null, activeSubItemId: null, selectedParts: [], selectedPartPair: null, pairAnchorPart: null });
+        return true;
+      },
+
+      deleteSelection: (wholeRow = false) => {
+        const state = get();
+        try {
+          const draft = deletePieces(state, isPartOrLayerLocked, parseSubPartFaceAddress, wholeRow);
+          if (!draft) return;
+          for (const row of state.draft.rows) {
+            if (row.kind !== 'COMPOSITE_PROJECT') continue;
+            const next = draft.rows.find(r => r.studioRowId === row.studioRowId);
+            if (next !== row && findLockedChildChange(state.draft,row,next ?? {...row,spec:{}})) {
+              set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+              return;
+            }
+          }
+          const active = draft.rows.some(r => r.studioRowId === state.activeRowId) ? state.activeRowId : null;
+          commitDraft('deleteSelection',draft,true,active);
+        } catch (error) {
+          set({lockBlockedMessage: error instanceof Error ? error.message : 'حذف قطعه انجام نشد.'});
+        }
+      },
       deleteRows: rowIds => {
         const prev = get().draft;
         const delSet = new Set(rowIds);
@@ -2868,10 +2972,22 @@ export function createStudioStore(
           if (!Array.isArray(colSpec.staves)) return r;
           const idx = colSpec.staves.findIndex(s => s.id === staveId);
           if (idx < 0) return r;
-          colSpec.staves[idx] = updater(deepClone(colSpec.staves[idx]!));
+          const before = colSpec.staves[idx]!;
+          const next = updater(deepClone(before));
+          // Enter followed by blur can submit the same field twice.
+          if (canonicalJsonStringify(next) === canonicalJsonStringify(before)) return r;
+          if (next.heightMm !== before.heightMm && typeof colSpec.heightMm === 'number') {
+            // The solver treats a chain height as an override for every stave.
+            // Preserve each sibling's effective height before enabling per-stave heights.
+            const sharedHeight = colSpec.heightMm;
+            colSpec.staves = colSpec.staves.map(stave => ({ ...stave, heightMm: sharedHeight }));
+            delete colSpec.heightMm;
+          }
+          colSpec.staves[idx] = next;
           sp.columnSpec = colSpec;
           return { ...r, spec: sp as unknown as Record<string, unknown> };
         });
+        if (rows.every((row, i) => row === prev.rows[i])) return;
         commitDraft(`updateStave:${staveId}`, { ...prev, rows }, true);
       },
 
@@ -3176,7 +3292,8 @@ export function createStudioStore(
             colSpec.form = 'BOX_4';
             colSpec.closedLoop = true;
             colSpec.generateBulkheads = true;
-            colSpec.widthDistribution = 'EQUAL_SPLIT';
+            colSpec.widthDistribution = 'AUTO_FROM_FORM';
+            colSpec.dimensionBasis = 'FINISHED_FACE';
             colSpec.outerWidthMm = 300;
             colSpec.outerDepthMm = 300;
             nextStaves = [
@@ -3503,14 +3620,25 @@ export function createStudioStore(
             const colSpec = (sp.columnSpec ?? {}) as { staves?: StaveSpec[]; [k: string]: unknown };
             const targetFaceId = faceId ?? colSpec.staves?.[0]?.id ?? 'face-0';
             const targetStave = colSpec.staves?.find(s => s.id === targetFaceId);
+            const existing = resolveRowFaceCanvas(r, targetFaceId);
+            const part = get().compiledPlan.rows.find(cr => cr.studioRowId === rowId)
+              ?.bomItems.find(item => item.faceId === targetFaceId && item.partKind === 'COMPONENT');
             const canvas = buildFaceCanvasForPlusChoobModel(door, {
               faceId: targetFaceId,
-              thicknessMm: targetStave?.thicknessMm ?? prev.projectDefaults.thicknessMm ?? 18,
-              panelWidthMm: targetStave?.widthMm ?? 300,
-              panelHeightMm: targetStave?.heightMm ?? 2400,
+              thicknessMm: part?.thicknessMm ?? targetStave?.thicknessMm ?? prev.projectDefaults.thicknessMm ?? 18,
+              panelWidthMm: part?.finishedDims.widthMm ?? targetStave?.widthMm ?? 300,
+              panelHeightMm: part?.finishedDims.heightMm ?? targetStave?.heightMm ?? 2400,
             });
             const snap = buildAppliedTemplateSnapshotForPlusChoob(door, canvas);
-            const nextCanvas: FaceCanvas = { ...canvas, appliedTemplateSnapshot: snap };
+            const nextCanvas: FaceCanvas = {
+              ...canvas,
+              appliedTemplateSnapshot: snap,
+              faceEdges: existing?.faceEdges,
+              options: {
+                ...existing?.options,
+                'facade.doorModelCode': { state: 'VALUE', value: door.code },
+              },
+            };
             if (Array.isArray(colSpec.staves)) {
               colSpec.staves = colSpec.staves.map(s =>
                 s.id === targetFaceId
@@ -3725,7 +3853,7 @@ export function createStudioStore(
         const prev = get().draft;
         commitDraft(
           'upgradeWorkshopStandards',
-          { ...prev, workshopStandards: deepClone(nextStandards) },
+          { ...prev, workshopStandards: {...deepClone(nextStandards),...(prev.workshopStandards?.roomCalibration?{roomCalibration:prev.workshopStandards.roomCalibration}:{})} },
           true,
         );
       },
@@ -5047,6 +5175,9 @@ export function createStudioStore(
         set({
           draft: deepClone(cmd.beforeDraft),
           activeRowId: cmd.beforeActiveRowId,
+          selectedRowIds: [...cmd.beforeSelectedRowIds],
+          ...cmd.beforePieces,
+          compileSeq: prev.compileSeq + 1,
           compiledPlan: compiled.plan,
           recomputedRowIds: compiled.recomputedRowIds,
           reusedRowIds: compiled.reusedRowIds,
@@ -5069,6 +5200,9 @@ export function createStudioStore(
         set({
           draft: deepClone(cmd.afterDraft),
           activeRowId: cmd.afterActiveRowId,
+          selectedRowIds: [...cmd.afterSelectedRowIds],
+          ...(cmd.beforePieces ? clearedPieces : {}),
+          compileSeq: prev.compileSeq + 1,
           compiledPlan: compiled.plan,
           recomputedRowIds: compiled.recomputedRowIds,
           reusedRowIds: compiled.reusedRowIds,

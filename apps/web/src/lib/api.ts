@@ -4543,9 +4543,17 @@ export function getPayrollSlip(id: string): Promise<T.PayrollSlipRow> {
   return apiFetch<T.PayrollSlipRow>(`/hr/payroll-slips/${encodeURIComponent(id)}`);
 }
 
+export function reverseSalaryPayment(id: string, voucherId: string, reason: string) {
+  return apiFetch<{ reversalId: string; replay: boolean }>(
+    `/hr/payroll-slips/${encodeURIComponent(id)}/reverse-payment`,
+    { method: "POST", body: { voucherId, reason } },
+  );
+}
+
 export function updatePayrollSlip(
   id: string,
   body: {
+    expectedUpdatedAt?: string;
     treasuryAccountId?: string;
     workingDays?: number;
     overtimeHours?: number;
@@ -4603,8 +4611,9 @@ export function getTaminDiskette(periodId: string): Promise<T.TaminDisketteResul
   return apiFetch<T.TaminDisketteResult>(`/hr/payroll-periods/${encodeURIComponent(periodId)}/tamin-diskette`);
 }
 
-export function getPayaPaymentFile(periodId: string): Promise<T.PayaPaymentFileResult> {
-  return apiFetch<T.PayaPaymentFileResult>(`/hr/payroll-periods/${encodeURIComponent(periodId)}/paya-file`);
+export function getPayaPaymentFile(periodId: string, repeatAfter?: string): Promise<T.PayaPaymentFileResult> {
+  const query = repeatAfter ? `?repeatAfter=${encodeURIComponent(repeatAfter)}` : "";
+  return apiFetch<T.PayaPaymentFileResult>(`/hr/payroll-periods/${encodeURIComponent(periodId)}/paya-file${query}`);
 }
 
 // =====================================================
@@ -6588,6 +6597,13 @@ export function sendInternalMessage(body: {
   attachments?: any;
 }): Promise<any> {
   return apiFetch('/notifications/messages', { method: 'POST', body });
+}
+
+export function editInternalMessage(id: string, content: string) {
+  return apiFetch<{ id: string; content: string; editedAt: string | null }>(
+    `/notifications/messages/${encodeURIComponent(id)}`,
+    { method: 'PATCH', body: { content } },
+  );
 }
 
 export type ChatReferenceEntityType =

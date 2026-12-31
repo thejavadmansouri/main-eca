@@ -131,7 +131,7 @@ describe('HrSummaryService (Phase 6)', () => {
       const treasuryPayer: HrSummaryActor={userId:'payer',role:'STAFF',permissions:['treasury:payroll_pay']};
       Object.assign(prisma, {
         treasuryAccount:{findUnique:jest.fn().mockResolvedValue({isActive:true,type:'BANK'}),updateMany:jest.fn().mockResolvedValue({count:1})},
-        voucher:{create:jest.fn().mockResolvedValue({id:'voucher'})},
+        voucher:{findFirst:jest.fn().mockResolvedValue(null),create:jest.fn().mockResolvedValue({id:'voucher'})},
         treasuryTransaction:{create:jest.fn()},
       });
       const paidSlip = {id:'s',periodId:'p',status:'PAID',voucherId:'voucher'};
