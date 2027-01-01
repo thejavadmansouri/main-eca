@@ -11,6 +11,8 @@ pg_ctl -D "$cluster" -l "$cluster/log" -o "-p 56423 -h 127.0.0.1 -F -c jit=off -
 trap 'pg_ctl -D "$cluster" -m fast -w stop' EXIT
 createdb template_lab
 DATABASE_URL=postgresql://crmtest@127.0.0.1:56423/template_lab node_modules/.bin/prisma db push --skip-generate
+# db push does not install the lifecycle triggers used by CRM automation.
+sed -n '/^CREATE FUNCTION crm_stage_clock()/,/^FOR EACH ROW EXECUTE FUNCTION crm_record_stage();/p' apps/api/prisma/migrations/20261229120000_crm_sales_workspace/migration.sql | psql -X -v ON_ERROR_STOP=1 template_lab
 for db in workshop_year crm_disposable warehouse_os_appt_qa warehouse_workshop_qa; do createdb -T template_lab "$db"; done
 printf 'DATABASE_URL=%s\n' "$DATABASE_URL" > apps/api/.env
 export CRM_DISPOSABLE_TEST_URL=postgresql://crmtest@127.0.0.1:56423/crm_disposable
@@ -36,6 +38,7 @@ check appointments jest appointments --config test/qa/jest-appointments.json
 check tracking jest tracking --config test/qa/jest-workshop.json
 check postgres jest postgres --runTestsByPath src/hr/payroll-settlement.realdb.spec.ts src/crm/sales.realdb.spec.ts
 check api jest api --testPathIgnorePatterns=realdb
+check typecheck node_modules/.bin/tsc --noEmit -p apps/api/tsconfig.json
 check engine bash -c 'cd packages/wood-engine && node --test --test-reporter=tap test/*.test.mjs'
 check web bash -c 'cd apps/web && ../../node_modules/.bin/vitest run --maxWorkers=2 --reporter=json --outputFile=../../results/web.test.json'
 wait "$yearpid"

@@ -61,6 +61,10 @@ describe('Panel canvas', () => {
       expect(rows()).toHaveLength(2);
       fireEvent.keyDown(window, { code: 'KeyZ', ctrlKey: true, shiftKey: true });
       expect(rows()).toHaveLength(1);
+      // Redo clears selection. A stray Backspace must not delete another panel.
+      fireEvent.keyDown(window, { key: 'Backspace' });
+      expect(rows()).toHaveLength(1);
+      act(() => useStudioStore.getState().setSelectedRows([rows()[0]!.studioRowId]));
       fireEvent.keyDown(window, { key: 'Backspace' });
       expect(rows()).toHaveLength(0);
     } finally {

@@ -339,8 +339,12 @@ export class CreateInstallationDto {
   scheduledDate: string;
 }
 
+export const INSTALLATION_STATUSES = [
+  'SCHEDULED', 'LOADED', 'IN_TRANSIT', 'PARTIALLY_DELIVERED', 'INSTALLING',
+  'DISPATCHED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED',
+] as const;
 export class UpdateInstallationStatusDto {
-  @IsString()
+  @IsIn(INSTALLATION_STATUSES)
   status: string; // SCHEDULED, LOADED, IN_TRANSIT, PARTIALLY_DELIVERED, INSTALLING, COMPLETED, CANCELLED
 
   @IsOptional()

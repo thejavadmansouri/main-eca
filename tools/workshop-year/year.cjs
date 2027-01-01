@@ -73,13 +73,17 @@ module.exports=async ctx=>{
    const inst=await wood.createInstallationOrder({productionOrderId:order.id,customerId:c.id,customerName:c.firstName,contactPhone:'LAB',projectAddress:code,driverName:'LAB',installerLead:'TEAM'+(i%5),scheduledDate:new Date(clock+3600000).toISOString()});
    for(const state of ['LOADED','IN_TRANSIT','INSTALLING'])await install(inst.id,state);
    if(i%40===2){await install(inst.id,'PARTIALLY_DELIVERED');totals.partial++}
-   await install(inst.id,'COMPLETED');totals.installed++;
+   if(i===0)await Promise.all([install(inst.id,'COMPLETED'),install(inst.id,'COMPLETED')]);
+   else await install(inst.id,'COMPLETED');
+   totals.installed++;
    const survey=await db.afterSalesFollowUp.findFirstOrThrow({where:{installationOrderId:inst.id,type:'POST_INSTALL_SATISFACTION'}});
    const low=i%20===1;
    await after.submitSatisfaction(survey.id,{satisfactionScore:low?2:5,notes:'LAB'},'CRM_CALL','LAB');
    if(low){totals.dissatisfied++;assert.ok((await db.afterSalesFollowUp.findUnique({where:{id:survey.id}})).autoTicketId)}
    if(i===0){
-    await install(inst.id,'COMPLETED');
+    await Promise.all([install(inst.id,'COMPLETED'),install(inst.id,'COMPLETED')]);
+    assert.equal(await db.afterSalesFollowUp.count({where:{installationOrderId:inst.id,type:'POST_INSTALL_SATISFACTION'}}),1);
+    assert.equal(await db.productionStageUpdate.count({where:{productionOrderId:order.id,stationCode:'INSTALLED'}}),1);
     finding('INSTALL_REPEAT',1,await db.productionScanLog.count({where:{productionOrderId:order.id,stationCode:'INSTALL'}}));
     finding('INSTALL_INVALID_STATE','REJECTED',await install(inst.id,'INVALID_LAB').then(x=>x.status,e=>e.getStatus?.()===400?'REJECTED':Promise.reject(e)));
    }
@@ -106,5 +110,18 @@ module.exports=async ctx=>{
  const bypass=await newOrder('LAB-no-material');
  await mo.startOrder(bypass.id);await mo.recordQualityCheck(bypass.id,{passed:true});
  finding('FINISH_WITHOUT_ISSUE',0,await complete(bypass.id).then(()=>balance(good.id),e=>e.getStatus?.()===400?0:Promise.reject(e)));
+ assert.equal((await db.productionOrder.findUniqueOrThrow({where:{id:bypass.id}})).status,'QUALITY_CHECK');
+ const lateIssue=()=>mo.issueMaterials(bypass.id,{issues:[{materialId:raw.id,quantity:1,locationId,unitCost:100}]});
+ await lateIssue();
+ await assert.rejects(complete(bypass.id),e=>e.getStatus?.()===400 && e.message.includes('حواله مصرف'));
+ await lateIssue();
+ await complete(bypass.id);
+ assert.equal(await balance(good.id),1);
+ assert.equal(await balance(raw.id),expected-3);
+ assert.equal(await db.productionScanLog.count({where:{stationCode:'INSTALL'}}),totals.installed);
+ assert.equal(await db.afterSalesFollowUp.count({where:{type:'POST_INSTALL_SATISFACTION',satisfactionScore:{not:null}}}),totals.installed);
+ assert.equal(await db.crmLead.count(),total);
+ assert.equal(await db.installationOrder.count({where:{status:'COMPLETED'}}),totals.installed);
+ report.regressions=['INSTALL_REPEAT','INSTALL_INVALID_STATE','COUNT_STALE','FINISH_WITHOUT_ISSUE','PARTIAL_ISSUE','LATE_ISSUE'];
  global.Date=RealDate;
 };

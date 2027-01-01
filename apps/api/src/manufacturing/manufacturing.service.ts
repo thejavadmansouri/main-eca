@@ -388,8 +388,10 @@ export class ManufacturingService {
     if (!dto.issues?.length) throw new BadRequestException('حداقل یک ردیف مصرف لازم است.');
     return this.prisma.$transaction(async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(40712531)`;
+      await tx.$queryRaw`SELECT id FROM "ProductionOrder" WHERE id = ${id} FOR UPDATE`;
       const order = await tx.productionOrder.findUniqueOrThrow({where: {id}});
-      if (order.status !== 'IN_PROGRESS' || !order.warehouseId) throw new BadRequestException('سفارش باید آزاد شده و انبار مبدأ آن مشخص باشد.');
+      // Inspection can precede posting the outstanding warehouse issue.
+      if ((order.status !== 'IN_PROGRESS' && order.status !== 'QUALITY_CHECK') || !order.warehouseId) throw new BadRequestException('سفارش باید آزاد شده و انبار مبدأ آن مشخص باشد.');
       let cost = 0;
       for (const issue of dto.issues) {
         if (!Number.isSafeInteger(issue.quantity) || issue.quantity <= 0 || !issue.locationId ||
@@ -650,6 +652,16 @@ export class ManufacturingService {
         throw new BadRequestException(
           'ثبت نتیجه کنترل کیفیت پیش از بستن سفارش الزامی است',
         );
+      }
+
+      // A partial batch consumes its proportional share. A returned issue
+      // cannot cover the plan. A scrap-only close never credits inventory.
+      if (dto.completedQuantity > 0) {
+        const fraction = (dto.completedQuantity + (dto.scrapQuantity ?? 0)) / order.targetQuantity;
+        if (order.materials.some(line => line.plannedQuantity > 0 &&
+          (line.isReturned || line.issuedQuantity + 1e-9 < line.plannedQuantity * fraction))) {
+          throw new BadRequestException('حواله مصرف مواد برای تعداد تولیدشده کافی نیست.');
+        }
       }
 
       const bomBatchQty =

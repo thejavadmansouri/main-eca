@@ -131,6 +131,7 @@ import {
   AddProfileGlassDto,
   CreateInstallationDto,
   UpdateInstallationStatusDto,
+  INSTALLATION_STATUSES,
   ProcessScanDto,
   CreateWoodOrderDto,
   AdvanceStageDto,
@@ -5527,45 +5528,53 @@ export class WoodIndustryService implements OnModuleInit {
   }
 
   async updateInstallationStatus(id: string, dto: UpdateInstallationStatusDto) {
-    const inst = await this.prisma.installationOrder.findUnique({
-      where: { id },
-      include: {
-        productionOrder: {
-          include: { finishedReceipt: { select: { id: true } } },
-        },
-      },
-    });
-    if (!inst) throw new NotFoundException('سفارش نصب مورد نظر یافت نشد.');
-
-    const hasShortageOrRejection = dto.items?.some(
-      (item) => item.status === 'SHORTAGE' || item.status === 'REJECTED',
-    );
-    const isPartial = dto.status === 'PARTIALLY_DELIVERED' || hasShortageOrRejection;
-    const finalStatus = isPartial ? 'PARTIALLY_DELIVERED' : dto.status;
-    const isFullyCompleted = finalStatus === 'COMPLETED';
-
-    const itemsSummary = dto.items
-      ? JSON.stringify({
-          destination: dto.destination || 'PROJECT_ADDRESS',
-          driverName: dto.driverName || inst.driverName,
-          requiresInstallation: dto.requiresInstallation ?? true,
-          items: dto.items,
-          summary: {
-            totalPieces: dto.items.reduce((s, i) => s + (i.quantity || 1), 0),
-            deliveredPieces: dto.items
-              .filter((i) => i.status === 'DELIVERED')
-              .reduce((s, i) => s + (i.quantity || 1), 0),
-            shortagePieces: dto.items
-              .filter((i) => i.status === 'SHORTAGE')
-              .reduce((s, i) => s + (i.quantity || 1), 0),
-            rejectedPieces: dto.items
-              .filter((i) => i.status === 'REJECTED')
-              .reduce((s, i) => s + (i.quantity || 1), 0),
-          },
-        })
-      : undefined;
-
+    if (!INSTALLATION_STATUSES.some(status => status === dto.status)) {
+      throw new BadRequestException('وضعیت نصب معتبر نیست.');
+    }
+    let completedNow = false;
     const result = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "InstallationOrder" WHERE id = ${id} FOR UPDATE`;
+      const inst = await tx.installationOrder.findUnique({
+        where: { id },
+        include: {
+          productionOrder: {
+            include: { finishedReceipt: { select: { id: true } } },
+          },
+        },
+      });
+      if (!inst) throw new NotFoundException('سفارش نصب مورد نظر یافت نشد.');
+      const hasShortageOrRejection = dto.items?.some(
+        (item) => item.status === 'SHORTAGE' || item.status === 'REJECTED',
+      );
+      const isPartial = dto.status === 'PARTIALLY_DELIVERED' || hasShortageOrRejection;
+      const finalStatus = isPartial ? 'PARTIALLY_DELIVERED' : dto.status;
+      const isFullyCompleted = finalStatus === 'COMPLETED';
+
+      const itemsSummary = dto.items
+        ? JSON.stringify({
+            destination: dto.destination || 'PROJECT_ADDRESS',
+            driverName: dto.driverName || inst.driverName,
+            requiresInstallation: dto.requiresInstallation ?? true,
+            items: dto.items,
+            summary: {
+              totalPieces: dto.items.reduce((s, i) => s + (i.quantity || 1), 0),
+              deliveredPieces: dto.items
+                .filter((i) => i.status === 'DELIVERED')
+                .reduce((s, i) => s + (i.quantity || 1), 0),
+              shortagePieces: dto.items
+                .filter((i) => i.status === 'SHORTAGE')
+                .reduce((s, i) => s + (i.quantity || 1), 0),
+              rejectedPieces: dto.items
+                .filter((i) => i.status === 'REJECTED')
+                .reduce((s, i) => s + (i.quantity || 1), 0),
+            },
+          })
+        : undefined;
+      if (inst.status === 'COMPLETED') {
+        if (isFullyCompleted) return inst;
+        throw new ConflictException('نصب تکمیل شده است.');
+      }
+      completedNow = isFullyCompleted;
       const updated = await tx.installationOrder.update({
         where: { id },
         data: {
@@ -5655,7 +5664,8 @@ export class WoodIndustryService implements OnModuleInit {
       return updated;
     });
 
-    if (isFullyCompleted && this.afterSales) {
+    if (completedNow && this.afterSales) {
+      const inst = result;
       await this.afterSales
         .onInstallationCompleted({
           customerId: inst.customerId ?? (inst.productionOrder as any)?.customerId,
@@ -11026,28 +11036,31 @@ export class WoodIndustryService implements OnModuleInit {
 
   /** ثبت کارکرد دستگاه (ساعت/متر) — کنتور فقط جلو می‌رود */
   async recordMachineUsage(id: string, dto: RecordMachineUsageDto, userId?: string) {
-    const machine = await this.prisma.machine.findUnique({ where: { deletedAt: null, id } });
-    if (!machine) throw new NotFoundException('دستگاه پیدا نشد.');
-    if (machine.status === 'RETIRED')
-      throw new BadRequestException('دستگاه بازنشسته است.');
+    const updated = await this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "Machine" WHERE id = ${id} FOR UPDATE`;
+      const machine = await tx.machine.findUnique({ where: { deletedAt: null, id } });
+      if (!machine) throw new NotFoundException('دستگاه پیدا نشد.');
+      if (machine.status === 'RETIRED')
+        throw new BadRequestException('دستگاه بازنشسته است.');
 
-    const updated = await this.prisma.machine.update({
-      where: { id },
-      data: { currentUsage: machine.currentUsage + dto.addedHoursOrMeters },
+      const updated = await tx.machine.update({
+        where: { id },
+        data: { currentUsage: { increment: dto.addedHoursOrMeters } },
+      });
+
+      await tx.machineEvent.create({
+        data: {
+          machineId: id,
+          type: 'USAGE',
+          amount: dto.addedHoursOrMeters,
+          note: dto.note || `کنتور کارکرد: ${Math.round(machine.currentUsage)} ← ${Math.round(
+            machine.currentUsage + dto.addedHoursOrMeters,
+          )} (${machine.usageUnit === 'HOURS' ? 'ساعت' : 'متر'})`,
+          userId: userId ?? null,
+        },
+      });
+      return updated;
     });
-
-    await this.prisma.machineEvent.create({
-      data: {
-        machineId: id,
-        type: 'USAGE',
-        amount: dto.addedHoursOrMeters,
-        note: dto.note || `کنتور کارکرد: ${Math.round(machine.currentUsage)} ← ${Math.round(
-          machine.currentUsage + dto.addedHoursOrMeters,
-        )} (${machine.usageUnit === 'HOURS' ? 'ساعت' : 'متر'})`,
-        userId: userId ?? null,
-      },
-    });
-
     this.notifyMachine(id);
     return updated;
   }

@@ -82,7 +82,7 @@ describe('ManufacturingService', () => {
           id: 'issue-1',
           materialId: 'mat-mdf-sheet',
           plannedQuantity: 21, // 10 * 2 * 1.05
-          issuedQuantity: 0,
+          issuedQuantity: 21,
           totalCost: 0,
         },
       ],
@@ -293,6 +293,13 @@ describe('ManufacturingService', () => {
       hasShortage: true,
       materials: [expect.objectContaining({ materialName: 'MDF', shortageQty: 16 })],
     });
+    expect(mockInventoryOp.execute).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 20])('blocks a batch with only %i of 21 material units issued', async issued => {
+    orderState.status = ProductionOrderStatus.QUALITY_CHECK;
+    orderState.materials[0].issuedQuantity = issued;
+    await expect(service.completeOrder('mo-1', { completedQuantity: 10, targetLocationId: 'loc-1' })).rejects.toThrow('حواله مصرف');
     expect(mockInventoryOp.execute).not.toHaveBeenCalled();
   });
 

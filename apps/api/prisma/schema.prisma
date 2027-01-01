@@ -798,6 +798,7 @@ model InventorySessionLocation {
 }
 
 model InventoryCount {
+  stockAtFinish Json?
   id         String           @id @default(uuid())
   sessionId  String
   locationId String

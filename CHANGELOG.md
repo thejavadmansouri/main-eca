@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Guard finished stock counts against intervening movements. Recount previously finished cards without a snapshot before applying. Require material issue before crediting finished goods, serialize installation completion and machine usage, and reject unknown installation states.
+
 - Edit individual plan walls, split or merge straight runs and move cabinets across walls. Keep wall-relative openings, fitted forms, utilities and installation datums together. Pick a visible wall in 3D or Shift-click to move the selected object. Drag islands along both plan axes.
 
 - Generate open carcass profiles from a closed STL or four front depths. Preview tilted fitting axes, axial depth, clearance and entry/end geometry. Export support remains subject to the workshop operation list.

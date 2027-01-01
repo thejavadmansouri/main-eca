@@ -46,6 +46,7 @@ async function main(){
  result.schemaSHA256=crypto.createHash('sha256').update(schema).digest('hex');
  fs.writeFileSync(path.join(__dirname,mode+'.json'),JSON.stringify(result,null,2)+'\n');
  console.log(JSON.stringify(result).slice(-1700));
+ if(result.findings.length)process.exitCode=1;
 }
 main().catch(e=>{console.error(String(e.stack||e).replaceAll(secret,'***').slice(-2500));process.exitCode=1}).finally(async()=>{
  try{await db?.$disconnect()}finally{

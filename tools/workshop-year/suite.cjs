@@ -25,6 +25,12 @@ module.exports=async ({db,mode,service})=>{
    await counts.addItem(card.id,{name:raw.name,productId:raw.id,goodQuantity:n,badQuantity:1});
    await counts.finish(card.id);
    if(intervene)await intervene();
+   if(intervene){
+    const logs=await db.inventoryLog.count();
+    await assert.rejects(counts.apply(card.id),e=>e.getStatus?.()===409 && e.getResponse().error==='COUNT_STALE');
+    assert.equal((await db.inventoryCount.findUniqueOrThrow({where:{id:card.id}})).status,'FINISHED');
+    assert.equal(await db.inventoryLog.count(),logs);return;
+   }
    const [result]=await counts.apply(card.id);
    await assert.rejects(counts.apply(card.id),e=>e.getStatus?.()===409);
    return result;

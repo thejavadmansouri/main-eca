@@ -321,6 +321,8 @@ export class InventoryCountService {
       const existing = await tx.inventoryCount.findUnique({
         where: { id },
         select: {
+          locationId: true,
+          items: { select: { productId: true } },
           id: true,
           status: true,
           location: { select: { warehouseId: true } },
@@ -347,10 +349,18 @@ export class InventoryCountService {
         }
       }
 
+      // Freeze the book balance for every linked SKU, including empty shelves.
+      const ids = existing.items.flatMap((row: {productId: string | null}) => row.productId ? [row.productId] : []);
+      const stock = await tx.inventory.findMany({
+        where: { locationId: existing.locationId, productId: { in: ids } },
+        select: { productId: true, quantity: true },
+      });
+      const stockAtFinish: Record<string, number> = Object.fromEntries(ids.map((id: string) => [id, 0]));
+      for (const row of stock) stockAtFinish[row.productId] = row.quantity;
       if (typeof tx.inventoryCount.updateMany === 'function') {
         const claimed = await tx.inventoryCount.updateMany({
           where: { id, status: 'OPEN' },
-          data: { status: 'FINISHED', finishedAt: new Date() },
+          data: { status: 'FINISHED', finishedAt: new Date(), stockAtFinish },
         });
         if (claimed.count === 0) {
           throw new ConflictException('وضعیت شمارش هم‌زمان تغییر کرده است.');
@@ -360,7 +370,7 @@ export class InventoryCountService {
 
       return tx.inventoryCount.update({
         where: { id },
-        data: { status: 'FINISHED', finishedAt: new Date() },
+        data: { status: 'FINISHED', finishedAt: new Date(), stockAtFinish },
       });
     };
 
@@ -492,6 +502,15 @@ export class InventoryCountService {
           },
           tx,
         );
+        // ADJUST reads oldQty under FOR UPDATE. Throw inside the same transaction
+        // to undo the claim and all adjustments, even for a multi-product count.
+        const snapshot = count.stockAtFinish as Record<string, number> | null;
+        if (!snapshot || !Object.hasOwn(snapshot, productId) || snapshot[productId] !== r.oldQty) {
+          throw new ConflictException({
+            error: 'COUNT_STALE', productId,
+            message: 'موجودی پس از شمارش تغییر کرده یا ماندهٔ مبنا موجود نیست. قفسه را دوباره شمارش کنید.',
+          });
+        }
         out.push({
           product: data.name,
           oldQty: r.oldQty,

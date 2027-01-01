@@ -537,6 +537,8 @@ describe("2.4 StudioInspector & 4 Engineering Tabs", () => {
     render(<StudioPreviewPage />);
 
     expect(screen.getByTestId("studio-preview-page")).toBeTruthy();
+    expect(screen.getByTestId("room-studio")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", {name: "پیشرفته"}));
     expect(screen.getByTestId("door-facade-studio")).toBeTruthy();
     expect(screen.getByTestId("studio-stage-2d")).toBeTruthy();
     // Inspector is closed by default (progressive disclosure) and opens via "تکمیل خصایص"

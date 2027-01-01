@@ -231,7 +231,7 @@ describe("M3 Web CAD Studio Capabilities", () => {
     expect(screen.getByTestId("parametric-overhang-back")).toBeTruthy();
   });
 
-  it("renders FaceFeatureOp cutouts/holes in 2D SVG and native Three.js Shape.holes ExtrudeGeometry", () => {
+  it("renders FaceFeatureOp cutouts/holes in 2D SVG and the 3D solid", () => {
     const ks03 = buildKardoSampleRow("KS03", "row-ks03");
     useStudioStore.getState().addRow(ks03);
     const st = useStudioStore.getState();
@@ -253,13 +253,27 @@ describe("M3 Web CAD Studio Capabilities", () => {
       draft: st.draft,
       activeRowId: "row-ks03",
     });
-    let hasExtrude = false;
-    scene.rootGroup.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh && (obj as THREE.Mesh).geometry instanceof THREE.ExtrudeGeometry) {
-        hasExtrude = true;
-      }
+    // Check the panel itself, independent of the tessellator and glass overlays.
+    const panels: THREE.BufferGeometry[] = [];
+    scene.rootGroup.traverse(obj => {
+      if (!obj.userData.solvedFaceFeatures) return;
+      const panel = obj.children.find(child => (child as THREE.Mesh).isMesh) as THREE.Mesh | undefined;
+      if (panel) panels.push(panel.geometry);
     });
-    expect(hasExtrude).toBe(true);
+    expect(panels.length).toBeGreaterThan(0);
+    const material = new THREE.MeshBasicMaterial({side: THREE.DoubleSide});
+    const cutThrough = panels.some(geometry => {
+      geometry.computeBoundingBox();
+      const box = geometry.boundingBox!;
+      const mesh = new THREE.Mesh(geometry, material);
+      const center = box.getCenter(new THREE.Vector3());
+      const hits = (x: number) => new THREE.Raycaster(
+        new THREE.Vector3(x, center.y, box.max.z + 1), new THREE.Vector3(0,0,-1),
+      ).intersectObject(mesh, false).length;
+      return hits(box.min.x + 30) > 0 && hits(center.x) === 0;
+    });
+    material.dispose();
+    expect(cutThrough).toBe(true);
     disposeThreeHierarchy(scene.scene);
   });
 

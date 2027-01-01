@@ -253,6 +253,12 @@ describe('Phase 10 — Master Prompt End-to-End Acceptance Proof', () => {
           return row;
         }),
       },
+      treasuryAccount: {
+        findUnique: jest.fn().mockResolvedValue({id: 'lab-bank', type: 'BANK', isActive: true}),
+        updateMany: jest.fn().mockResolvedValue({count: 1}),
+      },
+      voucher: {create: jest.fn().mockResolvedValue({id: 'lab-voucher'})},
+      treasuryTransaction: {create: jest.fn()},
       salaryAdvance: {
         findMany: jest.fn(async ({ where }: any) =>
           [...advances.values()].filter((a) => !where?.employeeId || a.employeeId === where.employeeId),
@@ -353,8 +359,10 @@ describe('Phase 10 — Master Prompt End-to-End Acceptance Proof', () => {
     // پس از پرداخت واقعی توسط مالی/خزانه وارد جمع پرداخت‌شدهٔ باز می‌شود
     await hrSummary.markAdvancePaid(manager, advanceId, {
       trackingCode: 'PAY-9988',
+      treasuryAccountId: 'lab-bank',
       paymentMethod: 'TRANSFER',
     });
+    expect(prisma.treasuryTransaction.create).toHaveBeenCalledWith(expect.objectContaining({data: expect.objectContaining({amount: 10_000_000, sourceAccountId: 'lab-bank'})}));
     const afterPay = await hrSummary.getEmployeeSummary(worker, 'emp-1', {});
     expect(afterPay.advances.data?.approvedUnpaidTotal).toBe(0);
     expect(afterPay.advances.data?.paidOpenTotal).toBe(10_000_000);

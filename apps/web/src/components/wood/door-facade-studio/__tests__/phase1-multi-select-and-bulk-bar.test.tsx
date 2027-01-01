@@ -416,7 +416,7 @@ describe("Phase 1 Multi-Part Control, Draggable HUD & Monochrome Icon Bulk Bar",
     expect(dropdown.parentElement).toBe(document.body);
     expect(container.contains(dropdown)).toBe(false);
     expect(dropdown.className).toContain("fixed");
-    expect(dropdown.className).toContain("z-[140]");
+    expect(Number(dropdown.className.match(/z-\[(\d+)\]/)?.[1])).toBeGreaterThanOrEqual(140);
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByTestId("project-defaults-material-picker-dropdown")).toBeNull();

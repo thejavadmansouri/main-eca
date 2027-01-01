@@ -470,9 +470,16 @@ describe('appointments: public links', () => {
     const result = await service.publicAvailability(
       link.token,
       at(0),
-      at(2, 0, 1),
+      at(2),
     );
     expect(result.free).toHaveLength(0);
+    // A full working day plus two early hours, expressed in UTC (Tehran +03:30).
+    const day = await service.publicAvailability(link.token, at(0), at(2, 0, 1));
+    expect(day.free.length).toBeGreaterThan(0);
+    for (const slot of day.free) {
+      expect(Date.parse(slot.startTime)).toBeGreaterThanOrEqual(Date.parse(at(4, 30)));
+      expect(Date.parse(slot.endTime)).toBeLessThanOrEqual(Date.parse(at(14, 30)));
+    }
   });
 
   it('does not offer a slot that falls inside an existing booking buffer', async () => {

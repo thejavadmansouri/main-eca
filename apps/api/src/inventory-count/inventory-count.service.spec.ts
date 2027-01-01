@@ -6,6 +6,7 @@ describe('InventoryCountService (#39 & #50)', () => {
     let status = initialStatus;
     const countRow = {
       id: 'cnt-1',
+      stockAtFinish: { 'prod-a': 0, 'prod-b': 0 },
       locationId: 'loc-1',
       status,
       location: { id: 'loc-1', warehouseId: 'wh-1' },
@@ -109,6 +110,14 @@ describe('InventoryCountService (#39 & #50)', () => {
     // Second apply sees APPLIED and throws ConflictException without touching stock
     await expect(service.apply('cnt-1')).rejects.toBeInstanceOf(ConflictException);
     expect(operation.execute).toHaveBeenCalledTimes(2);
+  });
+
+  it('rolls back the whole count when the second locked balance changed', async () => {
+    const { service, operation, realtime, getStatus } = makeDeps();
+    operation.execute.mockResolvedValueOnce({oldQty: 0}).mockResolvedValueOnce({oldQty: 2});
+    await expect(service.apply('cnt-1')).rejects.toMatchObject({response:{error:'COUNT_STALE'}});
+    expect(getStatus()).toBe('FINISHED');
+    expect(realtime.broadcast).not.toHaveBeenCalled();
   });
 
   it('rolls back status claim if operation.execute fails mid-apply (#39)', async () => {

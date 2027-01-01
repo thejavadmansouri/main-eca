@@ -100,6 +100,8 @@ describe("M4 Acceptance & Challenge Suite (E01, E03, E04, E09)", () => {
     fireEvent.click(screen.getByTestId("start-new-project-btn"));
     const firstId = useStudioStore.getState().draft.orderId;
     expect(firstId).toMatch(/^free-/);
+    expect(screen.getByTestId("room-studio")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", {name: "ترسیم آزاد"}));
     expect(screen.getByTestId("drawing-board")).toBeTruthy();
     expect(screen.queryByTestId("studio-workspace-bar")).toBeNull();
     expect(screen.queryByTestId("draw-arch")).toBeNull();

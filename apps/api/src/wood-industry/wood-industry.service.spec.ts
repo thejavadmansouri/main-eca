@@ -457,7 +457,8 @@ describe('WoodIndustryService', () => {
     });
     (mockPrisma.installationOrder as any).findUnique = instFindUnique;
     const tx = {
-      installationOrder: { update: jest.fn().mockResolvedValue({ id: 'inst-k1', status: 'PARTIALLY_DELIVERED' }) },
+      $queryRaw: jest.fn(),
+      installationOrder: { findUnique: instFindUnique, update: jest.fn().mockResolvedValue({ id: 'inst-k1', status: 'PARTIALLY_DELIVERED' }) },
       productionOrder: { update: prodUpdate },
       productionScanLog: { create: jest.fn().mockResolvedValue({}) },
       productionStageUpdate: { create: jest.fn().mockResolvedValue({}) },
