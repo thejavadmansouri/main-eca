@@ -1,0 +1,44 @@
+name: Workshop year
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/crm-sales-workspace]
+    paths: ['tools/workshop-year/**', '.github/workflows/workshop-year.yml']
+permissions:
+  contents: read
+jobs:
+  lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+      CHECKPOINT_DISABLE: '1'
+      DATABASE_URL: postgresql://crmtest@127.0.0.1:56423/workshop_year
+      TZ: Asia/Tehran
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Dependencies
+        run: |
+          mkdir results
+          npm ci --no-audit --fund=false
+          npm run db:generate
+          npm run build:wood-engine
+          npm run build:studio-agent-core
+      - name: Isolated PostgreSQL and tests without external network
+        run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u runner env PATH="$1" DATABASE_URL="$2" TZ=Asia/Tehran GITHUB_ACTIONS=true NODE_ENV=test NEXT_TELEMETRY_DISABLED=1 CHECKPOINT_DISABLE=1 bash tools/workshop-year/check.sh' _ "$PATH" "$DATABASE_URL"
+      - name: Matrix
+        if: always()
+        run: node tools/workshop-year/matrix.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: workshop-evidence
+          retention-days: 7
+          path: results/
